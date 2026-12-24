@@ -41,6 +41,18 @@ describe('single-ticket execution', () => {
     expect(ports.save.mock.calls.map(([patch]) => patch.state)).toEqual(['claiming', 'claimed', 'working', 'pr_created', 'review_pending'])
     expect(ports.gateway.handoff).toHaveBeenCalledWith('ORC-34', executionId, ports.result)
   })
+  it('consumes only the exact valid dispatcher reservation', async () => {
+    const ports = setup()
+    ports.gateway.getTicket.mockReset().mockResolvedValueOnce({...ports.initial,active_lease:ports.claimed.active_lease}).mockResolvedValue(ports.claimed)
+    await expect(executeTicket('ORC-34', ports, new AbortController().signal, 60_000, executionId)).resolves.toEqual(ports.result)
+    expect(ports.gateway.claim).toHaveBeenCalledWith('ORC-34', executionId)
+  })
+  it('refuses an already-claimed dispatcher reservation', async () => {
+    const ports = setup()
+    ports.gateway.getTicket.mockReset().mockResolvedValue({...ports.claimed,agent_runs:[{execution_id:executionId}]})
+    await expect(executeTicket('ORC-34', ports, new AbortController().signal, 60_000, executionId)).rejects.toThrow('already claimed')
+    expect(ports.gateway.claim).not.toHaveBeenCalled()
+  })
   it('does not claim a blocked ticket', async () => {
     const ports = setup(); ports.initial.guard.blockers.push('Runtime blocker')
     await expect(executeTicket('ORC-34', ports, new AbortController().signal)).rejects.toThrow('blocked')
@@ -119,5 +131,38 @@ describe('gateway and recovery boundaries', () => {
     const result = runProcess(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], process.cwd(), controller.signal)
     setTimeout(() => controller.abort(), 100)
     await expect(result).rejects.toThrow('stopped')
+  })
+})
+
+describe('atomic Gateway receipts', () => {
+  const runId = '33333333-3333-4333-8333-333333333333'
+  const response = (data: unknown) => new Response(JSON.stringify(data), { status: 200, headers: { 'Content-Type': 'application/json' } })
+  it('accepts a claim only when a new run is bound to the exact reservation', async () => {
+    const {claimed} = setup()
+    const run = {id:runId,execution_id:executionId,agent_id:id,role:'Builder',status:'active',completed_at:null}
+    const fetcher = vi.fn<typeof fetch>().mockResolvedValue(response({...claimed,run_id:runId,agent_runs:[run]}))
+    const gateway = new Gateway(config,'fixture-token',fetcher)
+    await expect(gateway.claim('ORC-34',executionId)).resolves.toMatchObject({execution_id:executionId,run_id:runId})
+    expect(JSON.parse(String(fetcher.mock.calls[0][1]?.body))).toMatchObject({execution_id:executionId})
+  })
+  it('rejects legacy claim responses without an execution-bound attempt', async () => {
+    const {claimed} = setup()
+    const fetcher = vi.fn<typeof fetch>().mockResolvedValue(response(claimed))
+    await expect(new Gateway(config,'fixture-token',fetcher).claim('ORC-34')).rejects.toMatchObject({uncertain:true})
+  })
+  it('rejects a handoff response that lacks an exact durable receipt', async () => {
+    const {result} = setup()
+    const fetcher = vi.fn<typeof fetch>().mockResolvedValue(response({ok:true}))
+    await expect(new Gateway(config,'fixture-token',fetcher).handoff('ORC-34',executionId,result)).rejects.toMatchObject({uncertain:true})
+    expect(fetcher).toHaveBeenCalledTimes(1)
+  })
+  it('confirms an exact historical attempt even if a downstream role has already advanced the ticket', async () => {
+    const {result} = setup()
+    const fetcher = vi.fn<typeof fetch>().mockResolvedValueOnce(response({receipt:{http_status:200,execution_id:executionId,run_id:runId,result:'PASS',ticket_status:'Review',assigned_agent:'Reviewer'}}))
+    fetcher.mockImplementationOnce(async () => {
+      const body = JSON.parse(String(fetcher.mock.calls[0][1]?.body))
+      return response({...context(),ticket:{...context().ticket,status:'QA',assigned_agent:'QA'},agent_runs:[{id:runId,execution_id:executionId,agent_id:id,role:'Builder',status:'passed',report:body.report,completed_at:new Date().toISOString()}]})
+    })
+    await expect(new Gateway(config,'fixture-token',fetcher).handoff('ORC-34',executionId,result)).resolves.toBeUndefined()
   })
 })

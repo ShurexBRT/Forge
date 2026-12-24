@@ -2,7 +2,7 @@ import { fetchPreview, localChecks, PreflightError, readConfig, redact } from '.
 import { createAgentAuthorizer, createAuthenticator, startConnect } from './connect.ts'
 import { loadCredential } from './credentials.ts'
 import { join } from 'node:path'
-import { Gateway } from './gateway.ts'
+import { Gateway, isUuid } from './gateway.ts'
 import { openJournal } from './journal.ts'
 import { executeTicket } from './execution.ts'
 import { prepareWorker } from './worker.ts'
@@ -10,7 +10,7 @@ import { prepareWorker } from './worker.ts'
 const args = process.argv.slice(2)
 const command = args[0] || 'help'
 const asJson = args.includes('--json')
-const help = `Forge runner\n\nCommands:\n  doctor [--json]      Check repository and Codex authentication\n  preview [--json]     Read server-selected work and blockers\n  connect             Local user login and read-only preview\n  inspect ORC-N       Read ticket context with FORGE_AGENT_TOKEN\n  run ORC-N           Claim one Builder ticket, implement, check and create a draft PR\n\nRun from the repository root with Node >=22.18.\nSee orchestrator/runner/README.md for credentials and recovery.\n`
+const help = `Forge runner\n\nCommands:\n  doctor [--json]      Check repository and Codex authentication\n  preview [--json]     Read server-selected work and blockers\n  connect             Local user login and read-only preview\n  inspect ORC-N       Read ticket context with FORGE_AGENT_TOKEN\n  run ORC-N [--execution-id UUID]  Claim one Builder ticket or its exact dispatch reservation\n\nRun from the repository root with Node >=22.18.\nSee orchestrator/runner/README.md for credentials and recovery.\n`
 function print(value: unknown) {
   console.log(redact(typeof value === 'string' ? value : JSON.stringify(value, null, 2), process.env))
 }
@@ -20,8 +20,9 @@ try {
   else {
     const ticketCommand = ['inspect', 'run'].includes(command)
     const authorize = command === 'authorize'
+    const reservation = command === 'run' && args.length === 4 && args[2] === '--execution-id' && isUuid(args[3]) ? args[3] : undefined
     if (!['doctor', 'preview', 'connect', 'inspect', 'run', 'authorize'].includes(command)
-      || (ticketCommand || authorize ? args.length !== 2 : args.slice(1).some(arg => arg !== '--json')) || (command === 'connect' && asJson)
+      || (ticketCommand || authorize ? args.length !== 2 && !reservation : args.slice(1).some(arg => arg !== '--json')) || (command === 'connect' && asJson)
       || (authorize && !['Builder', 'QA'].includes(args[1]))) {
       throw new PreflightError('Unknown command or option. Use help.')
     }
@@ -48,7 +49,7 @@ try {
           const journal = await openJournal(directory, args[1])
           try {
             print(`Starting ${args[1]}. Journal: ${journal.path}. Ctrl+C stops this execution.`)
-            const result = await executeTicket(args[1], { gateway, work, save: patch => journal.save(patch) }, controller.signal)
+            const result = await executeTicket(args[1], { gateway, work, save: patch => journal.save(patch) }, controller.signal, 60_000, reservation)
             print({ result: 'review_pending', pullRequest: result.pullRequest, worktree: result.worktree })
           } finally { await journal.close() }
         } finally { process.removeListener('SIGINT', stop); process.removeListener('SIGTERM', stop) }

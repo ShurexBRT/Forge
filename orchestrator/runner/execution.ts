@@ -1,4 +1,4 @@
-import { assertBuilderReady, GatewayError } from './gateway.ts'
+import { assertBuilderReady, GatewayError, isRecord, isUuid } from './gateway.ts'
 import type { Lease, TicketBundle } from './gateway.ts'
 import { PreflightError } from './preflight.ts'
 import type { RunRecord } from './journal.ts'
@@ -7,7 +7,7 @@ export type WorkerResult = { branch: string; worktree: string; commit: string; p
 export type ExecutionPorts = {
   gateway: {
     getTicket(key: string): Promise<TicketBundle>
-    claim(key: string): Promise<TicketBundle>
+    claim(key: string, reservedExecutionId?: string): Promise<TicketBundle>
     heartbeat(id: string): Promise<Lease>
     handoff(key: string, id: string, result: WorkerResult): Promise<void>
   }
@@ -17,12 +17,15 @@ export type ExecutionPorts = {
 
 // A conservative first runner: no automatic retries or lease release on ambiguous
 // outcomes. Its journal blocks redispatch locally until explicit reconciliation.
-export async function executeTicket(key: string, ports: ExecutionPorts, signal: AbortSignal, heartbeatMs = 60_000) {
+export async function executeTicket(key: string, ports: ExecutionPorts, signal: AbortSignal, heartbeatMs = 60_000, reservedExecutionId?: string) {
   const initial = await ports.gateway.getTicket(key)
   assertBuilderReady(initial)
-  if (initial.active_lease) throw new PreflightError('Ticket already has a lease. Inspect it before starting another execution.')
+  if (reservedExecutionId) {
+    if (!isUuid(reservedExecutionId) || initial.active_lease?.execution_id !== reservedExecutionId || initial.active_lease.agent_id !== initial.agent.id || initial.active_lease.agent_role !== 'Builder' || initial.active_lease.status !== 'active' || Date.parse(initial.active_lease.lease_until) <= Date.now()) throw new PreflightError('Dispatcher reservation is missing, expired or belongs to another execution.')
+    if (initial.agent_runs.some(run => isRecord(run) && run.execution_id === reservedExecutionId)) throw new PreflightError('Reservation was already claimed; reconcile before starting another worker.')
+  } else if (initial.active_lease) throw new PreflightError('Ticket already has a lease. Inspect it before starting another execution.')
   signal.throwIfAborted()
-  await ports.save({ state: 'claiming' })
+  await ports.save({ state: 'claiming', ...(reservedExecutionId ? { executionId: reservedExecutionId } : {}) })
   const controller = new AbortController()
   const cancel = () => controller.abort()
   signal.addEventListener('abort', cancel, { once: true })
@@ -31,7 +34,7 @@ export async function executeTicket(key: string, ports: ExecutionPorts, signal: 
   let heartbeat: Promise<void> | null = null
   let heartbeatFailed = false
   try {
-    const claimed = await ports.gateway.claim(key)
+    const claimed = await ports.gateway.claim(key, reservedExecutionId)
     const lease = claimed.active_lease!
     assertBuilderReady(claimed)
     if (claimed.agent.id !== initial.agent.id || claimed.ticket.id !== initial.ticket.id) throw new PreflightError('Claim changed agent or ticket identity.')

@@ -11,7 +11,7 @@ export class GatewayError extends PreflightError {
 }
 export type Lease = { execution_id: string; agent_id: string; agent_role: string; status: string; lease_until: string }
 export type TicketBundle = {
-  ticket: { id: string; project_id: string; ticket_number: number; title: string; description: string; status: string; assigned_agent: string }
+  ticket: { id: string; project_id: string; ticket_number: number; title: string; description: string; status: string; assigned_agent: string | null }
   project: { id: string; key: string }
   agent: { id: string; role: string }
   criteria: Array<{ text: string }>
@@ -22,6 +22,7 @@ export type TicketBundle = {
   active_runtime_blocker: unknown
   guard: { blockers: string[]; warnings: string[]; direction_status: string }
   execution_id?: string
+  run_id?: string
 }
 export const isRecord = (v: unknown): v is Record<string, unknown> => !!v && typeof v === 'object' && !Array.isArray(v)
 export const isUuid = (v: unknown): v is string => typeof v === 'string' && /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(v)
@@ -40,7 +41,8 @@ export function parseBundle(value: unknown, config: Config, ticketKey: string): 
   const { ticket, project, agent, guard } = value
   if (project.key !== config.project || !isUuid(project.id) || ticket.project_id !== project.id || !isUuid(ticket.id)
     || `${project.key}-${ticket.ticket_number}` !== ticketKey || !Number.isInteger(ticket.ticket_number)
-    || !['title', 'description', 'status', 'assigned_agent'].every(k => typeof ticket[k] === 'string')
+    || !['title', 'description', 'status'].every(k => typeof ticket[k] === 'string')
+    || !(ticket.assigned_agent === null || typeof ticket.assigned_agent === 'string')
     || !isUuid(agent.id) || typeof agent.role !== 'string'
     || !['criteria', 'comments', 'agent_runs', 'dependencies', 'open_decisions'].every(k => Array.isArray(value[k]))
     || !(value.criteria as unknown[]).every(c => isRecord(c) && typeof c.text === 'string')
@@ -91,14 +93,17 @@ export class Gateway {
     this.validateKey(key)
     return parseBundle(await this.call('get_ticket', { ticket_key: key }), this.config, key)
   }
-  async claim(key: string) {
+  async claim(key: string, reservedExecutionId?: string) {
     this.validateKey(key)
-    const raw = await this.call('claim', { ticket_key: key })
+    if (reservedExecutionId && !isUuid(reservedExecutionId)) throw new PreflightError('Invalid reserved execution ID.')
+    const raw = await this.call('claim', { ticket_key: key, ...(reservedExecutionId ? { execution_id: reservedExecutionId } : {}) })
     try {
       const bundle = parseBundle(raw, this.config, key)
       const lease = bundle.active_lease
       if (!lease || !isUuid(bundle.execution_id) || bundle.execution_id !== lease.execution_id || lease.agent_id !== bundle.agent.id
-        || lease.agent_role !== bundle.agent.role || lease.status !== 'active' || Date.parse(lease.lease_until) <= Date.now()) throw new Error()
+        || lease.agent_role !== bundle.agent.role || lease.status !== 'active' || Date.parse(lease.lease_until) <= Date.now()
+        || (reservedExecutionId && reservedExecutionId !== lease.execution_id)
+        || !isUuid(bundle.run_id) || !bundle.agent_runs.some(run => isRecord(run) && run.id === bundle.run_id && run.execution_id === lease.execution_id && run.agent_id === bundle.agent.id && run.role === bundle.agent.role && run.status === 'active' && run.completed_at === null)) throw new Error()
       return bundle
     } catch { throw new GatewayError('Claim response could not be verified; reconcile before retrying.', null, true) }
   }
@@ -116,10 +121,17 @@ export class Gateway {
     this.validateKey(key)
     if (!isUuid(executionId)) throw new PreflightError('Invalid execution ID.')
     const report = `Result: PASS\nExecution: ${executionId}\nBranch: ${result.branch}\nCommit: ${result.commit}\nPR: ${result.pullRequest}\n${result.report}\nNext owner: Reviewer. Independent review and QA are not complete.`
-    await this.call('handoff', { ticket_key: key, execution_id: executionId, result: 'PASS', note: 'Builder implementation and checks completed; PR awaits review.', report })
-    const fresh = await this.getTicket(key)
-    if (fresh.ticket.status !== 'Review' || fresh.ticket.assigned_agent !== 'Reviewer' || fresh.active_lease !== null
-      || !fresh.agent_runs.some(run => isRecord(run) && run.role === 'Builder' && run.status === 'passed' && run.report === report)) {
+    const response = await this.call('handoff', { ticket_key: key, execution_id: executionId, result: 'PASS', note: 'Builder implementation and checks completed; PR awaits review.', report })
+    const receipt = isRecord(response) && isRecord(response.receipt) ? response.receipt : null
+    if (!receipt || receipt.http_status !== 200 || receipt.execution_id !== executionId || !isUuid(receipt.run_id) || receipt.result !== 'PASS' || receipt.ticket_status !== 'Review' || receipt.assigned_agent !== 'Reviewer') {
+      throw new GatewayError('Atomic handoff receipt could not be verified. Reconcile before retrying.', null, true)
+    }
+    let fresh: TicketBundle
+    try { fresh = await this.getTicket(key) }
+    catch { throw new GatewayError('Handoff receipt committed; ticket history unavailable. Reconcile before retrying.', null, true) }
+    // A downstream agent may already have advanced the ticket. The exact
+    // completed attempt plus durable receipt are stronger than a snapshot lane.
+    if (!fresh.agent_runs.some(run => isRecord(run) && run.id === receipt.run_id && run.execution_id === executionId && run.agent_id === fresh.agent.id && run.role === 'Builder' && run.status === 'passed' && typeof run.completed_at === 'string' && run.report === report)) {
       throw new GatewayError('Handoff postconditions were not confirmed. Reconcile ticket and execution before retrying.', null, true)
     }
   }

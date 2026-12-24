@@ -64,7 +64,7 @@ node orchestrator/runner/cli.ts inspect ORC-40
 node orchestrator/runner/cli.ts run ORC-123
 ```
 
-Replace ORC-123 with an actual approved ticket. `run` requires a clean checkout, matching GitHub origin, Codex and gh login, and `.forge/runner.json`. That file specifies the base ref, required npm scripts and worker timeout. The first adapter supports npm projects. It uses the locally installed Codex CLI with workspace-write sandboxing and no interactive approval fallback.
+Replace ORC-123 with an actual approved ticket. To consume an explicitly dispatched Builder reservation, use `run ORC-123 --execution-id <execution UUID>`. The runner rejects mismatched, expired or already-claimed reservations. Run one authorized worker for the pilot; this is not an unattended dispatcher. `run` requires a clean checkout, matching GitHub origin, Codex and gh login, and `.forge/runner.json`. That file specifies the base ref, required npm scripts and worker timeout. The first adapter supports npm projects. It uses the locally installed Codex CLI with workspace-write sandboxing and no interactive approval fallback.
 
 The runner reads the full ticket, checks Builder ownership and blockers, records claim intent, claims through Gateway, and creates a unique branch/worktree. A separate heartbeat loop guards ownership. The agent receives the ticket context and repository instructions, without Forge tokens in its environment. It may implement and report, but does not publish or update Forge itself. The runner installs dependencies with lifecycle scripts disabled, runs the configured checks, commits, pushes and creates a draft PR. It then submits Builder evidence and confirms the ticket is in Review. PR links are included in the report; dedicated ticket branch/PR fields are not currently written by Gateway.
 
@@ -76,7 +76,7 @@ Ctrl+C aborts the current child process tree. Heartbeat failure or a lease appro
 
 `runner.lock` prevents concurrent local executions. A journal is written before claim, and a previous journal prevents automatic rerun of that ticket. On ambiguous claim, push, PR or handoff results, the state becomes `needs_reconciliation`; no remote mutation is blindly retried and ownership is not prematurely released. The lease can expire server-side. After a crash, inspect the journal, live Gateway state, local worktree and GitHub branch/PR before explicitly removing a stale lock or archiving a journal. Do not remove another live worker's lock. There is no automatic resume command yet.
 
-The Gateway currently performs handoff as separate writes. The runner verifies final state and stops on inconsistency, but does not make those backend writes transactional. Atomic backend transitions and retry receipts remain required before unattended operation.
+This updated runner requires the FOR-47 atomic Gateway contract (not the legacy production Gateway). Every claim must identify the new execution-bound run, and Builder handoff must return the durable receipt and matching completed run. A later role can advance the ticket without invalidating the exact Builder receipt. Do not run against the old Gateway.
 
 ## Verification and next steps
 
