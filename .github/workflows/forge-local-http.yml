@@ -10,7 +10,7 @@ permissions:
 jobs:
   local-http:
     runs-on: ubuntu-latest
-    timeout-minutes: 18
+    timeout-minutes: 24
     steps:
       - uses: actions/checkout@v4
         with:
@@ -29,10 +29,7 @@ jobs:
           [functions.agent-gateway]
           verify_jwt = false
           EOF
-          supabase migration new forge_atomic_execution_operator_controls
-          migration="$(find supabase/migrations -name '*_forge_atomic_execution_operator_controls.sql' -type f)"
-          test -n "$migration"
-          cp qa/forge-execution-candidate.sql "$migration"
+          test "$(find supabase/migrations -name '*_forge_atomic_execution_operator_controls.sql' -type f | wc -l)" -eq 1
           supabase --version
       - name: Start local Supabase only
         run: |
@@ -47,6 +44,25 @@ jobs:
           source "$RUNNER_TEMP/forge-local.env"
           set +a
           node qa/forge-local-http.mjs
+      - name: Install isolated Chromium test dependency
+        run: |
+          npm install --no-save --no-audit --no-fund playwright
+          npx playwright install --with-deps chromium
+      - name: Browser smoke on local authenticated Forge
+        run: |
+          supabase status -o env > "$RUNNER_TEMP/forge-local.env"
+          set -a
+          source "$RUNNER_TEMP/forge-local.env"
+          set +a
+          export VITE_SUPABASE_URL="$API_URL" VITE_SUPABASE_PUBLISHABLE_KEY="$ANON_KEY"
+          npm run dev -- --host 127.0.0.1 --port 4173 --strictPort > "$RUNNER_TEMP/forge-vite.log" 2>&1 &
+          vite_pid=$!
+          trap 'kill "$vite_pid" 2>/dev/null || true' EXIT
+          for attempt in $(seq 1 30); do
+            if curl --fail --silent http://127.0.0.1:4173/ >/dev/null; then break; fi
+            sleep 1
+          done
+          node qa/forge-browser-smoke.mjs
       - name: Stop disposable stack
         if: always()
         run: if command -v supabase >/dev/null; then supabase stop --no-backup; fi

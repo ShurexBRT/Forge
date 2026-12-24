@@ -1,4 +1,4 @@
--- FOR-47 candidate, exercised only by disposable CI. Not a production migration yet.
+-- FOR-47/FOR-48 reviewed forward migration. Never re-run manually against a migrated project.
 -- Existing tickets are held for operator reconciliation, not rewritten or silently redispatched.
 alter table public.tickets add column workflow_version text not null default 'legacy' check(workflow_version in ('legacy','atomic'));
 alter table public.tickets alter column workflow_version set default 'atomic';
