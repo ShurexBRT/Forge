@@ -22,6 +22,12 @@ function roleStatuses(role: string) {
 }
 function priorityScore(priority: string) { return { Urgent: 0, High: 1, Medium: 2, Low: 3 }[priority] ?? 9 }
 
+// An absent optional row is valid only after a successful query. Do not
+// interpret a failed safety check as an absent blocker or execution lease.
+function requireSafetyCheck(result: { error: unknown }, check: string) {
+  if (result.error) throw new Error(`Unable to verify ${check}; retry only after state is confirmed.`)
+}
+
 Deno.serve(async (req) => {
   if (req.method === 'OPTIONS') return new Response('ok', { headers: cors })
   if (req.method !== 'POST') return json({ error: 'Method not allowed' }, 405)
@@ -64,12 +70,21 @@ Deno.serve(async (req) => {
     async function guard(ticket: any) {
       const blockers: string[] = []
       const warnings: string[] = []
-      const [{ data: direction }, { data: decisions }, { data: deps }, { data: runtimeBlocker }] = await Promise.all([
+      const [directionResult, decisionsResult, depsResult, blockerResult] = await Promise.all([
         service.from('project_direction').select('status').eq('project_id', credential.project_id).maybeSingle(),
         service.from('decision_requests').select('id, title').eq('ticket_id', ticket.id).eq('status', 'open'),
         service.from('ticket_dependencies').select('depends_on_ticket_id').eq('ticket_id', ticket.id),
         service.from('ticket_runtime_blockers').select('id, source_role, reason, created_at').eq('ticket_id', ticket.id).eq('status', 'active').maybeSingle(),
       ])
+      requireSafetyCheck(directionResult, 'Product Direction')
+      requireSafetyCheck(decisionsResult, 'open Decision Requests')
+      requireSafetyCheck(depsResult, 'ticket dependencies')
+      requireSafetyCheck(blockerResult, 'runtime blocker')
+      const direction = directionResult.data
+      const decisions = decisionsResult.data
+      const deps = depsResult.data
+      const runtimeBlocker = blockerResult.data
+      if (!Array.isArray(decisions) || !Array.isArray(deps)) throw new Error('Unable to verify ticket safety lists; retry only after state is confirmed.')
       const directionStatus = direction?.status ?? 'unreviewed'
       if (directionStatus !== 'defined') {
         if (agent.role !== 'Planner') blockers.push(`Product Direction is ${directionStatus}; only Planner may inspect/escalate.`)
@@ -79,8 +94,13 @@ Deno.serve(async (req) => {
       if (runtimeBlocker) blockers.push(`Runtime blocker from ${runtimeBlocker.source_role}: ${runtimeBlocker.reason || 'Blocked handoff requires explicit retry.'}`)
       const depIds = (deps ?? []).map((d) => d.depends_on_ticket_id)
       if (depIds.length) {
-        const { data: depTickets } = await service.from('tickets').select('id, ticket_number, title, status, projects(key)').in('id', depIds)
-        for (const dep of depTickets ?? []) if (dep.status !== 'Done') {
+        const depResult = await service.from('tickets').select('id, ticket_number, title, status, projects(key)').in('id', depIds)
+        requireSafetyCheck(depResult, 'dependency ticket states')
+        const depTickets = depResult.data
+        if (!Array.isArray(depTickets) || depIds.some((id) => !depTickets.some((dep) => dep.id === id))) {
+          throw new Error('Unable to verify every dependency ticket; retry only after state is confirmed.')
+        }
+        for (const dep of depTickets) if (dep.status !== 'Done') {
           const depProject = Array.isArray(dep.projects) ? dep.projects[0] : dep.projects
           blockers.push(`Blocked by ${depProject?.key ?? 'ticket'}-${dep.ticket_number}: ${dep.title} [${dep.status}]`)
         }
@@ -90,19 +110,22 @@ Deno.serve(async (req) => {
 
     async function expireStaleLease(ticketId: string) {
       const now = new Date().toISOString()
-      await service.from('orchestrator_leases')
+      const result = await service.from('orchestrator_leases')
         .update({ status: 'expired', released_at: now, release_reason: 'Lease expired before gateway action' })
         .eq('ticket_id', ticketId).eq('status', 'active').lte('lease_until', now)
+      requireSafetyCheck(result, 'stale lease expiration')
     }
     async function getActiveLease(ticketId: string) {
       await expireStaleLease(ticketId)
-      const { data } = await service.from('orchestrator_leases').select('*').eq('ticket_id', ticketId).eq('status', 'active').maybeSingle()
-      return data
+      const result = await service.from('orchestrator_leases').select('*').eq('ticket_id', ticketId).eq('status', 'active').maybeSingle()
+      requireSafetyCheck(result, 'active lease ownership')
+      return result.data
     }
     async function getLatestLease(ticketId: string) {
       await expireStaleLease(ticketId)
-      const { data } = await service.from('orchestrator_leases').select('*').eq('ticket_id', ticketId).order('acquired_at', { ascending: false }).limit(1).maybeSingle()
-      return data
+      const result = await service.from('orchestrator_leases').select('*').eq('ticket_id', ticketId).order('acquired_at', { ascending: false }).limit(1).maybeSingle()
+      requireSafetyCheck(result, 'latest lease ownership')
+      return result.data
     }
     async function bundle(ticket: any) {
       const [criteriaResult, commentsResult, runsResult, directionResult, decisionsResult, depsResult, leaseResult, blockerResult] = await Promise.all([
@@ -276,3 +299,4 @@ Deno.serve(async (req) => {
     return json({ error: error instanceof Error ? error.message : 'Unexpected error' }, 500)
   }
 })
+
