@@ -34,7 +34,7 @@ function setup({ blocker = true, fail = {}, role = 'QA', ticketAssigned = 'QA', 
     let op = 'select', data, resultSingle = false, predicates = [], orderField, ascending = true, limitCount = Infinity, inFields = []
     const q = {
       select(){return q}, eq(k,v){predicates.push(r=>r[k]===v);return q},
-      in(k,v){inFields.push(k);predicates.push(r=>v.includes(r[k]));return q}, lte(k,v){predicates.push(r=>r[k]<=v);return q},
+      in(k,v){inFields.push(k);predicates.push(r=>v.includes(r[k]));return q}, lte(k,v){predicates.push(r=>r[k]<=v);return q}, gt(k,v){predicates.push(r=>r[k]>v);return q},
       order(k,o){orderField=k;ascending=o?.ascending!==false;return q}, limit(n){limitCount=n;return q},
       maybeSingle(){resultSingle=true;return q}, single(){resultSingle=true;return q},
       update(v){op='update';data=v;return q}, insert(v){op='insert';data=v;return q}, upsert(v){op='upsert';data=v;return q},
@@ -160,4 +160,58 @@ test('FOR-46 actual dependency state, not transient absence, controls eligibilit
   const pending = setup({ blocker: false })
   addDependency(pending, true, 'Ready')
   assert.equal((await pending.call({ action: 'claim', ticket_key: key })).status, 409)
+})
+
+ 
+// FOR-47 sub-slice: ownership is project + agent + exact execution, not an execution UUID alone.
+for (const action of ['heartbeat', 'release_lease']) {
+  test(`FOR-47 ${action} rejects a lease belonging to another project`, async () => {
+    const f=setup({blocker:false,existingLease:true})
+    f.db.tickets[0].project_id='other-project'
+    const before={...f.db.orchestrator_leases[0]}
+    const response=await f.call({action,execution_id:before.execution_id})
+    assert.equal(response.status,404)
+    assert.deepEqual(f.db.orchestrator_leases[0],before)
+  })
+  test(`FOR-47 ${action} fails closed on ticket ownership lookup error`, async () => {
+    const f=setup({blocker:false,existingLease:true,fail:{tickets:'select'}})
+    const before={...f.db.orchestrator_leases[0]}
+    const response=await f.call({action,execution_id:before.execution_id})
+    assert.equal(response.status,500)
+    assert.deepEqual(f.db.orchestrator_leases[0],before)
+  })
+  test(`FOR-47 ${action} cannot mutate a lease cancelled after the initial read`, async () => {
+    let f
+    f=setup({blocker:false,existingLease:true,fail:{orchestrator_leases: ({op})=>{
+      if(op==='update') f.db.orchestrator_leases[0].status='cancelled'
+      return false
+    }}})
+    const before={...f.db.orchestrator_leases[0]}
+    const response=await f.call({action,execution_id:before.execution_id})
+    assert.equal(response.status,409)
+    assert.deepEqual(f.db.orchestrator_leases[0],{...before,status:'cancelled'})
+  })
+}
+test('FOR-47 release never converts an expired active lease to cancelled',async()=>{
+  const f=setup({blocker:false,existingLease:true})
+  f.db.orchestrator_leases[0].lease_until=new Date(Date.now()-1000).toISOString()
+  const before={...f.db.orchestrator_leases[0]}
+  assert.equal((await f.call({action:'release_lease',execution_id:before.execution_id})).status,409)
+  assert.deepEqual(f.db.orchestrator_leases[0],before)
+})
+test('FOR-47 concurrent heartbeat cannot overwrite a lease already extended by another request',async()=>{
+  let f
+  const newer=new Date(Date.now()+7200000).toISOString()
+  f=setup({blocker:false,existingLease:true,fail:{orchestrator_leases:({op})=>{
+    if(op==='update') f.db.orchestrator_leases[0].lease_until=newer
+    return false
+  }}})
+  assert.equal((await f.call({action:'heartbeat',execution_id:f.db.orchestrator_leases[0].execution_id})).status,409)
+  assert.equal(f.db.orchestrator_leases[0].lease_until,newer)
+})
+test('FOR-47 heartbeat rejects invalid duration without mutating lease',async()=>{
+  const f=setup({blocker:false,existingLease:true})
+  const before={...f.db.orchestrator_leases[0]}
+  assert.equal((await f.call({action:'heartbeat',execution_id:before.execution_id,extend_minutes:'bad'})).status,400)
+  assert.deepEqual(f.db.orchestrator_leases[0],before)
 })
