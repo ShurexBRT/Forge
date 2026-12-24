@@ -199,20 +199,53 @@ Deno.serve(async (req) => {
       return json({ ...(await bundle(fresh)), guard: gates, execution_id: lease.execution_id })
     }
 
+    // Lease execution IDs are locators, not authority. The credential must
+    // belong to the ticket's project, even when agent identities are shared.
+    async function scopedActiveExecution(executionId: string) {
+      const lookup = await service.from('orchestrator_leases').select('*')
+        .eq('execution_id', executionId).eq('agent_id', agent.id).eq('agent_role', agent.role).eq('status', 'active').maybeSingle()
+      requireSafetyCheck(lookup, 'active execution ownership')
+      if (!lookup.data) return null
+      const ticketLookup = await service.from('tickets').select('id')
+        .eq('id', lookup.data.ticket_id).eq('project_id', credential.project_id).maybeSingle()
+      requireSafetyCheck(ticketLookup, 'execution project ownership')
+      return ticketLookup.data ? lookup.data : null
+    }
+
+    // Match the exact snapshot at write time. A concurrent release or
+    // heartbeat must not be overwritten. FOR-47 still requires the final
+    // transaction to validate project and database-clock expiry under lock.
+    function ownedLeaseMutation(lease: any, changes: Record<string, unknown>, now: string) {
+      return service.from('orchestrator_leases').update(changes)
+        .eq('id', lease.id).eq('ticket_id', lease.ticket_id).eq('execution_id', lease.execution_id)
+        .eq('agent_id', agent.id).eq('agent_role', agent.role).eq('status', 'active')
+        .eq('lease_until', lease.lease_until).gt('lease_until', now)
+        .select('*').maybeSingle()
+    }
+
     if (action === 'heartbeat') {
       const executionId = String(body?.execution_id ?? '')
       if (!executionId) return json({ error: 'execution_id is required' }, 400)
-      const extendMinutes = Math.max(5, Math.min(60, Number(body?.extend_minutes ?? 30)))
-      const { data: lease } = await service.from('orchestrator_leases').select('*').eq('execution_id', executionId).eq('agent_id', agent.id).eq('agent_role', agent.role).eq('status', 'active').maybeSingle()
+      const requestedMinutes = Number(body?.extend_minutes ?? 30)
+      if (!Number.isFinite(requestedMinutes)) return json({ error: 'extend_minutes must be a finite number' }, 400)
+      const extendMinutes = Math.max(5, Math.min(60, requestedMinutes))
+      const lease = await scopedActiveExecution(executionId)
       if (!lease) return json({ error: 'Active lease not found for this agent/execution.' }, 404)
-      if (Date.parse(lease.lease_until) <= Date.now()) {
-        await service.from('orchestrator_leases').update({ status: 'expired', released_at: new Date().toISOString(), release_reason: 'Heartbeat arrived after expiry' }).eq('id', lease.id)
+      const now = new Date()
+      if (Date.parse(lease.lease_until) <= now.getTime()) {
+        const expiry = await service.from('orchestrator_leases')
+          .update({ status: 'expired', released_at: now.toISOString(), release_reason: 'Heartbeat arrived after expiry' })
+          .eq('id', lease.id).eq('ticket_id', lease.ticket_id).eq('execution_id', lease.execution_id)
+          .eq('agent_id', agent.id).eq('agent_role', agent.role).eq('status', 'active')
+          .eq('lease_until', lease.lease_until).lte('lease_until', now.toISOString()).select('id').maybeSingle()
+        requireSafetyCheck(expiry, 'expired execution lease')
         return json({ error: 'Lease expired.' }, 409)
       }
-      const now = new Date(), leaseUntil = new Date(now.getTime() + extendMinutes * 60_000)
-      const { data, error } = await service.from('orchestrator_leases').update({ heartbeat_at: now.toISOString(), lease_until: leaseUntil.toISOString() }).eq('id', lease.id).select('*').single()
-      if (error) throw error
-      return json({ lease: data })
+      const leaseUntil = new Date(now.getTime() + extendMinutes * 60_000)
+      const mutation = await ownedLeaseMutation(lease, { heartbeat_at: now.toISOString(), lease_until: leaseUntil.toISOString() }, now.toISOString())
+      requireSafetyCheck(mutation, 'heartbeat update')
+      if (!mutation.data) return json({ error: 'Lease changed or expired; retry only after confirming ownership.' }, 409)
+      return json({ lease: mutation.data })
     }
 
     if (action === 'decision_request') {
@@ -286,10 +319,13 @@ Deno.serve(async (req) => {
     if (action === 'release_lease') {
       const executionId = String(body?.execution_id ?? '')
       if (!executionId) return json({ error: 'execution_id is required' }, 400)
-      const { data: lease } = await service.from('orchestrator_leases').select('*').eq('execution_id', executionId).eq('agent_id', agent.id).eq('agent_role', agent.role).eq('status', 'active').maybeSingle()
+      const lease = await scopedActiveExecution(executionId)
       if (!lease) return json({ error: 'Active lease not found.' }, 404)
-      const { error } = await service.from('orchestrator_leases').update({ status: 'cancelled', released_at: new Date().toISOString(), release_reason: String(body?.reason ?? 'Released by agent') }).eq('id', lease.id)
-      if (error) throw error
+      const now = new Date()
+      if (Date.parse(lease.lease_until) <= now.getTime()) return json({ error: 'Lease expired.' }, 409)
+      const mutation = await ownedLeaseMutation(lease, { status: 'cancelled', released_at: now.toISOString(), release_reason: String(body?.reason ?? 'Released by agent') }, now.toISOString())
+      requireSafetyCheck(mutation, 'lease release')
+      if (!mutation.data) return json({ error: 'Lease changed or expired; retry only after confirming ownership.' }, 409)
       return json({ ok: true })
     }
 
