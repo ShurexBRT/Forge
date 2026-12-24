@@ -1,0 +1,121 @@
+{
+  "captured_on": "2026-12-24",
+  "postgres_major": 17,
+  "migrations": [
+    {
+      "file": "20260913063832_initial_forge_schema.sql",
+      "historical_sha256": "3b0bddd2ae9974e558e69504a3ad61deeccd4a25b04b6879c97764796d9dd31c",
+      "source_sha256": "3b0bddd2ae9974e558e69504a3ad61deeccd4a25b04b6879c97764796d9dd31c",
+      "sanitized": false
+    },
+    {
+      "file": "20260913063913_add_foreign_key_indexes.sql",
+      "historical_sha256": "b8c443a12bdc13819fc6089eb197572b0eeb2ec0fb443f1b61f39536e64c01c3",
+      "source_sha256": "b8c443a12bdc13819fc6089eb197572b0eeb2ec0fb443f1b61f39536e64c01c3",
+      "sanitized": false
+    },
+    {
+      "file": "20260913065136_add_roles_and_project_memberships.sql",
+      "historical_sha256": "558d5dd6dfbf99635b2ea23aecd605e51bad62331dc72186aaca319b7adab780",
+      "source_sha256": "558d5dd6dfbf99635b2ea23aecd605e51bad62331dc72186aaca319b7adab780",
+      "sanitized": false
+    },
+    {
+      "file": "20260913065222_harden_rbac_helper_functions.sql",
+      "historical_sha256": "d11d7cc5d72148ef5df8ffe9b27230077315b862e0165ad4273edca63678876c",
+      "source_sha256": "d11d7cc5d72148ef5df8ffe9b27230077315b862e0165ad4273edca63678876c",
+      "sanitized": false
+    },
+    {
+      "file": "20260913065658_optimize_rbac_rls_auth_checks.sql",
+      "historical_sha256": "62b6bb96e655fcd4ad4d4c12ee58f9492b4fb69633b63776936c48281eedafa7",
+      "source_sha256": "62b6bb96e655fcd4ad4d4c12ee58f9492b4fb69633b63776936c48281eedafa7",
+      "sanitized": false
+    },
+    {
+      "file": "20260913071014_agent_registry_and_direction_gate.sql",
+      "historical_sha256": "850a3480fcc7518b6e0492a2dff6f7261ff12361369b8b36c7fca1421d0c462b",
+      "source_sha256": "93946d1e427e2077a60f4f323c7a735321b03e9d64ec6ba37c3de40333b6791a",
+      "sanitized": true
+    },
+    {
+      "file": "20260913071631_agent_gateway_credentials.sql",
+      "historical_sha256": "4a7de7f68298001ac545f2a4b121b44941daf7882cf0e498254c5f5cb81a7533",
+      "source_sha256": "4a7de7f68298001ac545f2a4b121b44941daf7882cf0e498254c5f5cb81a7533",
+      "sanitized": false
+    },
+    {
+      "file": "20260913092430_orchestrator_dependencies_and_leases.sql",
+      "historical_sha256": "ee147378ee0c4728fcf38bca7aeb8cbeeaa87a254be69fc2b1e9ae429d8e1acb",
+      "source_sha256": "ee147378ee0c4728fcf38bca7aeb8cbeeaa87a254be69fc2b1e9ae429d8e1acb",
+      "sanitized": false
+    },
+    {
+      "file": "20260913093713_orchestrator_policy_and_index_cleanup.sql",
+      "historical_sha256": "a796aa890331e94826aefe13445526fa06f6063f19c72392d9b1ae7895f03002",
+      "source_sha256": "a796aa890331e94826aefe13445526fa06f6063f19c72392d9b1ae7895f03002",
+      "sanitized": false
+    },
+    {
+      "file": "20260913094408_orchestrator_notification_outbox.sql",
+      "historical_sha256": "7a730b539cdf685b349ead7530b6d8f55e0106af054491a6e0cd42f1a77a4c79",
+      "source_sha256": "7a730b539cdf685b349ead7530b6d8f55e0106af054491a6e0cd42f1a77a4c79",
+      "sanitized": false
+    },
+    {
+      "file": "20260914075732_add_ticket_runtime_blockers.sql",
+      "historical_sha256": "8e90c1700289906fd5b7c65184730c2ec3a410973c2e6d73c10aa29f8f0ace0f",
+      "source_sha256": "8e90c1700289906fd5b7c65184730c2ec3a410973c2e6d73c10aa29f8f0ace0f",
+      "sanitized": false
+    },
+    {
+      "file": "20260914075925_make_runtime_blocker_ticket_upsertable.sql",
+      "historical_sha256": "78f3b606923a131cf4dd4976c31ba5174257a1bab55d8010f25a42a9679dd503",
+      "source_sha256": "78f3b606923a131cf4dd4976c31ba5174257a1bab55d8010f25a42a9679dd503",
+      "sanitized": false
+    },
+    {
+      "file": "20260914081209_add_project_context_bindings.sql",
+      "historical_sha256": "6367ce58178df440f9796fdd7353778fa5ee26118e2a020a369d4264c9bfdf6d",
+      "source_sha256": "2e300524ce7099ac0cf1069ad65d6f106640b262a2e94d6fb954fdda7cd5e3a8",
+      "sanitized": true
+    }
+  ],
+  "catalog": [
+    {
+      "area": "columns",
+      "count": 165,
+      "sha256": "d3fe5a06b61373aa142f24c39a55684bf7966f1d162c31748c84c77945dfab04"
+    },
+    {
+      "area": "constraints",
+      "count": 79,
+      "sha256": "5ccce96a8dcaafd82b2894b4261485962563491b8a61abeb89ce755fc58d7049"
+    },
+    {
+      "area": "functions",
+      "count": 10,
+      "sha256": "c7fe3a212cafe4ec50f32b59c43f34b324788e0dbbffb019d537ef87392bf074"
+    },
+    {
+      "area": "indexes",
+      "count": 58,
+      "sha256": "b0ef875c5732503b7b8fa925255874171c74496210ba9adc69e9c692a3d969e1"
+    },
+    {
+      "area": "policies",
+      "count": 63,
+      "sha256": "33311a20f410d86000e1eca9c6542c87b7c60295e9fff9c09b8fd216339b793f"
+    },
+    {
+      "area": "tables",
+      "count": 18,
+      "sha256": "48e014c8bdc5ae814aa1985944a7e71b2eb227f4a1e3aa4e53797b9b23810cec"
+    },
+    {
+      "area": "triggers",
+      "count": 16,
+      "sha256": "fbe91568311488a61d0ffd26281d69dfbc32b1b495ddf9cc93b54e93e0492383"
+    }
+  ]
+}
