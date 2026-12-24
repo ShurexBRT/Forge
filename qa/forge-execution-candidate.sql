@@ -226,9 +226,15 @@ begin
    raise insufficient_privilege using message='Ticket identity is immutable';
  elsif new.status is distinct from old.status or new.assigned_agent is distinct from old.assigned_agent then
    if not private.current_user_is_admin() then raise insufficient_privilege using message='Only an operator can plan workflow state'; end if;
-   if exists(select 1 from public.orchestrator_leases l where l.ticket_id=old.id)
-     or exists(select 1 from public.agent_runs ar where ar.ticket_id=old.id and ar.execution_id is not null) then
-       raise insufficient_privilege using message='Use the agent execution workflow for tickets with execution history';
+   if private.forge_ticket_has_execution(old.id) then
+     raise insufficient_privilege using message='Use the agent execution workflow for tickets with execution history';
+   end if;
+   if new.status='Ready' and old.status in ('Backlog','Ready') then
+     new.assigned_agent:='Planner';
+   elsif new.status='Backlog' and old.status in ('Ready','Backlog') then
+     new.assigned_agent:=null;
+   else
+     raise insufficient_privilege using message='Only Backlog and Ready planning transitions are manual; agents own subsequent stages';
    end if;
  end if;
  return new;
@@ -279,8 +285,7 @@ begin
  elsif tg_op='UPDATE' then
    if new.ticket_id is distinct from old.ticket_id or new.id is distinct from old.id then raise insufficient_privilege using message='Acceptance criterion identity is immutable'; end if;
    if new.text is distinct from old.text and new.done then raise check_violation using message='Changed criterion requires fresh verification'; end if;
- elsif exists(select 1 from public.orchestrator_leases where ticket_id=old.ticket_id) then
-   raise check_violation using message='Existing execution criteria must be retained';
+
  end if;
  if tg_op='DELETE' then return old; else return new; end if;
 end $$;
@@ -314,6 +319,7 @@ create policy forge_runs_service_insert_only on public.agent_runs as restrictive
 create policy forge_runs_service_update_only on public.agent_runs as restrictive for update to authenticated using(false) with check(false);
 create policy forge_runs_service_delete_only on public.agent_runs as restrictive for delete to authenticated using(false);
 revoke insert, update, delete on public.ticket_runtime_blockers,public.orchestrator_leases from anon,authenticated;
+grant select on public.ticket_runtime_blockers to authenticated;
 
 -- Operator unblock: user identity supplied only by trusted authenticated Edge path.
 create function public.forge_operator_unblock(p_actor_id uuid,p_ticket_id uuid,p_reason text)

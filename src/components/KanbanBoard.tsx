@@ -4,11 +4,13 @@ import { TicketCard } from './TicketCard'
 
 interface KanbanBoardProps {
   tickets: Ticket[]
+  planningOnly?: boolean
+  allowMove?: boolean
   onOpenTicket: (ticket: Ticket) => void
   onMoveTicket: (id: string, status: TicketStatus) => void
 }
 
-export function KanbanBoard({ tickets, onOpenTicket, onMoveTicket }: KanbanBoardProps) {
+export function KanbanBoard({ tickets, onOpenTicket, onMoveTicket, planningOnly = false, allowMove = true }: KanbanBoardProps) {
   return (
     <div className="kanban-scroll">
       <div className="kanban-board">
@@ -27,14 +29,14 @@ export function KanbanBoard({ tickets, onOpenTicket, onMoveTicket }: KanbanBoard
                 {columnTickets.map((ticket) => (
                   <div key={ticket.id}>
                     <TicketCard ticket={ticket} onOpen={onOpenTicket} />
-                    <select
+                    {allowMove && (!planningOnly || ['Backlog', 'Ready'].includes(ticket.status)) && <select
                       className="quick-move"
                       value={ticket.status}
                       aria-label={`Move ${ticket.key}`}
                       onChange={(event) => onMoveTicket(ticket.id, event.target.value as TicketStatus)}
                     >
-                      {statuses.map((option) => <option key={option}>{option}</option>)}
-                    </select>
+                      {statuses.filter((option) => !planningOnly || ['Backlog', 'Ready'].includes(option)).map((option) => <option key={option}>{option}</option>)}
+                    </select>}
                   </div>
                 ))}
                 {columnTickets.length === 0 && <div className="empty-column">No tickets</div>}

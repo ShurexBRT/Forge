@@ -128,6 +128,15 @@ export type Database = {
           { foreignKeyName: "ticket_dependencies_ticket_id_fkey"; columns: ["ticket_id"]; isOneToOne: false; referencedRelation: "tickets"; referencedColumns: ["id"] }
         ]
       }
+      ticket_runtime_blockers: {
+        Row: { created_at: string; id: string; reason: string; resolution_note: string; resolved_at: string | null; resolved_by_actor: string | null; source_agent_id: string | null; source_execution_id: string | null; source_role: string; status: string; ticket_id: string }
+        Insert: { created_at?: string; id?: string; reason?: string; resolution_note?: string; resolved_at?: string | null; resolved_by_actor?: string | null; source_agent_id?: string | null; source_execution_id?: string | null; source_role: string; status?: string; ticket_id: string }
+        Update: { created_at?: string; id?: string; reason?: string; resolution_note?: string; resolved_at?: string | null; resolved_by_actor?: string | null; source_agent_id?: string | null; source_execution_id?: string | null; source_role?: string; status?: string; ticket_id?: string }
+        Relationships: [
+          { foreignKeyName: "ticket_runtime_blockers_ticket_id_fkey"; columns: ["ticket_id"]; isOneToOne: true; referencedRelation: "tickets"; referencedColumns: ["id"] },
+          { foreignKeyName: "ticket_runtime_blockers_source_agent_id_fkey"; columns: ["source_agent_id"]; isOneToOne: false; referencedRelation: "agents"; referencedColumns: ["id"] }
+        ]
+      }
       tickets: {
         Row: { assigned_agent: string | null; branch: string | null; created_at: string; created_by: string; description: string; id: string; priority: string; project_id: string; pull_request: string | null; status: string; ticket_number: number; title: string; type: string; updated_at: string }
         Insert: { assigned_agent?: string | null; branch?: string | null; created_at?: string; created_by: string; description?: string; id?: string; priority: string; project_id: string; pull_request?: string | null; status?: string; ticket_number?: never; title: string; type: string; updated_at?: string }

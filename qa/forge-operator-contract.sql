@@ -49,7 +49,11 @@ declare t uuid;
 begin
  select id into t from public.tickets where title='member edited title';
  update public.tickets set status='Ready' where id=t;
- if (select status from public.tickets where id=t) is distinct from 'Ready' then raise exception 'operator planning broken'; end if;
+ if not exists(select 1 from public.tickets where id=t and status='Ready' and assigned_agent='Planner') then raise exception 'operator planning broken'; end if;
+ begin
+   update public.tickets set status='Done' where id=t;
+   raise exception 'operator bypassed Release';
+ exception when insufficient_privilege then null; end;
  insert into public.acceptance_criteria(ticket_id,text,done) values(t,'operator verified fixture',true);
  if not exists(select 1 from public.ticket_activity where ticket_id=t and action like '%acceptance criterion%') then raise exception 'operator criterion audit absent'; end if;
  select id into t from public.tickets where title='full pipeline fixture';
@@ -78,6 +82,16 @@ set local role service_role;
 do $$
 declare t uuid; p uuid:='00000000-0000-4000-8000-000000000011'; owner uuid:='00000000-0000-4000-8000-000000000001'; admin uuid:='00000000-0000-4000-8000-000000000002'; c uuid; e uuid; r jsonb; before_count bigint;
 begin
+ select id into t from public.tickets where title='member edited title';
+ select ac.id into c from public.agent_credentials ac join public.agents a on a.id=ac.agent_id where ac.project_id=p and a.role='Planner';
+ r:=public.forge_execution_action('reserve',c,t,null,null,'','',30,'');
+ if (r->>'http_status')::int is distinct from 200 then raise exception 'operator planned ticket is not dispatchable: %',r; end if;
+ e:=(r->'lease'->>'execution_id')::uuid;
+ r:=public.forge_execution_action('claim',c,t,e,null,'','',30,'');
+ if (r->>'http_status')::int is distinct from 200 then raise exception 'operator planned ticket is not claimable: %',r; end if;
+ r:=public.forge_execution_action('release_lease',c,t,e,null,'','',30,'fixture cancellation');
+ if (r->>'http_status')::int is distinct from 200 then raise exception 'planned fixture cancellation failed'; end if;
+ raise notice 'PASS: ordinary operator plan dispatch and claim';
  select ac.id into c from public.agent_credentials ac join public.agents a on a.id=ac.agent_id where ac.project_id=p and a.role='QA';
  insert into public.tickets(project_id,title,type,priority,status,assigned_agent,created_by) values(p,'operator unblock fixture','Task','High','QA','QA',owner) returning id into t;
  r:=public.forge_execution_action('claim',c,t,null,null,'','',30,''); e:=(r->>'execution_id')::uuid;

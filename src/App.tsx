@@ -98,7 +98,7 @@ function ForgeWorkspace({ user, signOut }: ForgeWorkspaceProps) {
         ) : store.activeProject ? (
           <>
             <Topbar projectName={store.activeProject.name} projectDescription={store.activeProject.description} onCreate={() => setCreatingTicket(true)} />
-            <KanbanBoard tickets={store.visibleTickets} onOpenTicket={setSelectedTicket} onMoveTicket={store.moveTicket} />
+            <KanbanBoard tickets={store.visibleTickets} onOpenTicket={setSelectedTicket} onMoveTicket={store.moveTicket} planningOnly={store.mode === 'cloud'} allowMove={isAdmin} />
           </>
         ) : (
           <div className="workspace-state">
