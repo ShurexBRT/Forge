@@ -161,3 +161,20 @@ test('FOR-46 actual dependency state, not transient absence, controls eligibilit
   addDependency(pending, true, 'Ready')
   assert.equal((await pending.call({ action: 'claim', ticket_key: key })).status, 409)
 })
+
+test('FOR-47 historical completed run must survive a new claim', async () => {
+  const f = setup({ blocker: false })
+  const old = { id: 'prior-attempt', ticket_id: 'ticket-fixture', role: 'QA', status: 'passed', note: 'prior independent evidence' }
+  f.db.agent_runs.push({ ...old })
+  const r = await f.call({ action: 'claim', ticket_key: key })
+  assert.equal(r.status, 200)
+  assert.deepEqual(f.db.agent_runs.find(row => row.id === old.id), old)
+})
+test('FOR-47 historical completed run must survive a new handoff', async () => {
+  const f = setup({ blocker: false, existingLease: true })
+  const old = { id: 'prior-attempt', ticket_id: 'ticket-fixture', role: 'QA', status: 'passed', report: 'prior independent evidence' }
+  f.db.agent_runs.push({ ...old })
+  const r = await f.call({ action: 'handoff', ticket_key: key, execution_id: f.db.orchestrator_leases[0].execution_id, result: 'BLOCKED', note: 'new fixture evidence' })
+  assert.equal(r.status, 200)
+  assert.deepEqual(f.db.agent_runs.find(row => row.id === old.id), old)
+})
