@@ -4,6 +4,7 @@ import { stagesFromRuns, type AgentRunRow } from '../lib/agentStages'
 import type {
   AgentRole,
   CreateProjectInput,
+  CreateTicketInput,
   Priority,
   Project,
   Ticket,
@@ -189,22 +190,11 @@ export async function createProject(input: CreateProjectInput, user: User) {
   return projectFromRow(data as ProjectRow)
 }
 
-export async function createTicket(
-  project: Project,
-  input: Pick<Ticket, 'title' | 'description' | 'type' | 'priority'>,
-  user: User,
-) {
-  const db = client()
-  const { error } = await db.from('tickets').insert({
-    project_id: project.id,
-    title: input.title.trim(),
-    description: input.description.trim(),
-    type: input.type,
-    priority: input.priority,
-    status: 'Backlog',
-    created_by: user.id,
+export async function createTicket(project: Project, input: CreateTicketInput) {
+  const { error } = await client().rpc('forge_create_ticket', {
+    p_project_id: project.id, p_title: input.title.trim(), p_description: input.description.trim(),
+    p_type: input.type, p_priority: input.priority, p_criteria: input.criteria,
   })
-
   if (error) throw error
 }
 

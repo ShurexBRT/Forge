@@ -1,5 +1,7 @@
 // Disposable local Supabase HTTP integration. Never accept a remote URL.
 import assert from 'node:assert/strict'
+import process from 'node:process'
+import console from 'node:console'
 import { createHash, randomBytes } from 'node:crypto'
 import { createClient } from '@supabase/supabase-js'
 
@@ -43,9 +45,10 @@ for (const role of roles) {
   tokens.set(role, token)
   ok(await service.from('agent_credentials').insert({ project_id: project.id, agent_id: agent.id, token_hash: createHash('sha256').update(token).digest('hex'), token_prefix: token.slice(0,8), label: 'Local HTTP fixture' }), 'scoped fixture credential')
 }
-const ticket = ok(await member.client.from('tickets').insert({ project_id: project.id, title: 'HTTP pilot', type: 'Task', priority: 'High', status: 'Backlog', created_by: member.user.id }).select().single(), 'member ticket creation')
+const ticketId = ok(await member.client.rpc('forge_create_ticket',{p_project_id:project.id,p_title:'HTTP pilot',p_description:'Disposable full role flow',p_type:'Task',p_priority:'High',p_criteria:['Verified through local HTTP']}),'atomic member ticket creation')
+const ticket = ok(await member.client.from('tickets').select().eq('id',ticketId).single(),'member ticket')
 assert.equal(ticket.assigned_agent, null)
-const criterion = ok(await member.client.from('acceptance_criteria').insert({ ticket_id: ticket.id, text: 'Verified through local HTTP' }).select().single(), 'member creates unchecked criterion')
+const criterion = ok(await member.client.from('acceptance_criteria').select().eq('ticket_id',ticket.id).single(),'atomic unchecked criterion')
 assert.ok((await member.client.from('tickets').update({status:'Done'}).eq('id',ticket.id)).error)
 assert.ok((await member.client.from('acceptance_criteria').update({done:true}).eq('id',criterion.id)).error)
 const planned = ok(await admin.client.from('tickets').update({status:'Ready'}).eq('id',ticket.id).select().single(), 'admin planning')
@@ -53,7 +56,7 @@ assert.equal(planned.assigned_agent, 'Planner')
 assert.ok((await admin.client.from('tickets').update({status:'Done'}).eq('id',ticket.id)).error)
 console.log('PASS: actual Auth and PostgREST member/admin controls and planning')
 const call = async (fn, body, headers, expected) => {
-  const response = await fetch(url+'/functions/v1/'+fn, { method:'POST', headers:{'content-type':'application/json',apikey:anon,...headers}, body:JSON.stringify(body), signal:AbortSignal.timeout(90000) })
+  const response = await globalThis.fetch(url+'/functions/v1/'+fn, { method:'POST', headers:{'content-type':'application/json',apikey:anon,...headers}, body:JSON.stringify(body), signal:globalThis.AbortSignal.timeout(90000) })
   const result = await response.json()
   assert.equal(response.status, expected, fn+' '+body.action+' returned '+response.status+' '+(result.error??result.reason??''))
   return result

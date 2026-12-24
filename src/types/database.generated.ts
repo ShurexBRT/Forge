@@ -145,7 +145,9 @@ export type Database = {
       }
     }
     Views: { [_ in never]: never }
-    Functions: { [_ in never]: never }
+    Functions: {
+      forge_create_ticket: { Args: { p_project_id: string; p_title: string; p_description: string; p_type: string; p_priority: string; p_criteria: string[] }; Returns: string }
+    }
     Enums: { [_ in never]: never }
     CompositeTypes: { [_ in never]: never }
   }

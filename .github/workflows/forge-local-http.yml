@@ -18,7 +18,7 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 24
-      - run: npm ci
+      - run: npm install --no-audit --no-fund
       - uses: supabase/setup-cli@v1
         with:
           version: latest
@@ -49,4 +49,4 @@ jobs:
           node qa/forge-local-http.mjs
       - name: Stop disposable stack
         if: always()
-        run: supabase stop --no-backup
+        run: if command -v supabase >/dev/null; then supabase stop --no-backup; fi

@@ -74,6 +74,14 @@ export interface Project {
   createdAt?: string
 }
 
+export interface CreateTicketInput {
+  title: string
+  description: string
+  type: TicketType
+  priority: Priority
+  criteria: string[]
+}
+
 export interface CreateProjectInput {
   key: string
   name: string

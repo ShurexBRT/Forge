@@ -12,7 +12,7 @@ import {
   updateCriterion,
   updateTicketStatus,
 } from '../services/forgeRepository'
-import type { CreateProjectInput, ForgeMode, Project, Ticket, TicketStatus } from '../types'
+import type { CreateProjectInput, CreateTicketInput, ForgeMode, Project, Ticket, TicketStatus } from '../types'
 
 const STORAGE_KEY = 'forge:tickets:v1'
 
@@ -128,17 +128,18 @@ export function useForgeStore(user: User | null) {
     updateDemoTicket(ticketId, (current) => toggleCriterionDone(current, criterionId))
   }
 
-  async function addTicket(input: Pick<Ticket, 'title' | 'description' | 'type' | 'priority'>) {
+  async function addTicket(input: CreateTicketInput) {
     if (!activeProject) return
 
     if (mode === 'cloud') {
       if (!user) return
       try {
         setError(null)
-        await createCloudTicket(activeProject, input, user)
+        await createCloudTicket(activeProject, input)
         await refresh()
       } catch (cause) {
         setError(cause instanceof Error ? cause.message : 'Could not create ticket.')
+        throw cause
       }
       return
     }
@@ -150,7 +151,7 @@ export function useForgeStore(user: User | null) {
       key: `${activeProject.key}-${nextNumber}`,
       projectId: activeProject.id,
       status: 'Backlog',
-      criteria: [],
+      criteria: input.criteria.map(text => ({ id: crypto.randomUUID(), text, done: false })),
       comments: [],
       stages: [
         { role: 'Planner', status: 'pending' },
@@ -162,7 +163,7 @@ export function useForgeStore(user: User | null) {
       ],
       activity: [{ id: crypto.randomUUID(), actor: 'Human', action: 'Created ticket', timestamp: 'Just now' }],
       createdAt: new Date().toISOString(),
-      ...input,
+      title: input.title, description: input.description, type: input.type, priority: input.priority,
     }
 
     setTickets((current) => [ticket, ...current])

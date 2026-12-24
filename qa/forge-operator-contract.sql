@@ -6,7 +6,13 @@ select set_config('request.jwt.claim.sub','00000000-0000-4000-8000-000000000001'
 do $$
 declare p uuid:='00000000-0000-4000-8000-000000000011'; owner uuid:='00000000-0000-4000-8000-000000000001'; t uuid; n bigint;
 begin
- insert into public.tickets(project_id,title,type,priority,status,created_by) values(p,'member ordinary ticket','Task','High','Backlog',owner) returning id into t;
+ t:=public.forge_create_ticket(p,'member ordinary ticket','Fixture description','Task','High',array['initial criterion']);
+ if (select count(*) from public.acceptance_criteria where ticket_id=t)<>1 then raise exception 'atomic creation lost criteria'; end if;
+ begin
+   perform public.forge_create_ticket(p,'invalid atomic creation','Fixture','Task','High',array['']);
+   raise exception 'invalid atomic ticket accepted';
+ exception when check_violation then null; end;
+ if exists(select 1 from public.tickets where title='invalid atomic creation') then raise exception 'invalid atomic ticket persisted'; end if;
  update public.tickets set title='member edited title' where id=t;
  if (select title from public.tickets where id=t) is distinct from 'member edited title' then raise exception 'ordinary member edit broken'; end if;
  begin

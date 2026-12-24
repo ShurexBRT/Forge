@@ -154,7 +154,8 @@ begin
  if l.lease_until<=v_now then return jsonb_build_object('http_status',409,'error','Execution lease expired'); end if;
  if p_result='PASS' and v_role='Release' then
    perform 1 from public.acceptance_criteria where ticket_id=t.id for share;
-   if exists(select 1 from public.acceptance_criteria where ticket_id=t.id and not done)
+   if not exists(select 1 from public.acceptance_criteria where ticket_id=t.id)
+     or exists(select 1 from public.acceptance_criteria where ticket_id=t.id and not done)
      or exists(
        select 1 from unnest(array['Planner','Builder','Reviewer','QA','Browser']) as needed(role_name)
        where not exists (
@@ -230,6 +231,9 @@ begin
      raise insufficient_privilege using message='Use the agent execution workflow for tickets with execution history';
    end if;
    if new.status='Ready' and old.status in ('Backlog','Ready') then
+     if btrim(new.description)='' or not exists(select 1 from public.acceptance_criteria where ticket_id=old.id) then
+       raise check_violation using message='Planning requires a description and at least one acceptance criterion';
+     end if;
      new.assigned_agent:='Planner';
    elsif new.status='Backlog' and old.status in ('Ready','Backlog') then
      new.assigned_agent:=null;
@@ -345,3 +349,22 @@ begin
 end $$;
 revoke all on function public.forge_operator_unblock(uuid,uuid,text) from public,anon,authenticated;
 grant execute on function public.forge_operator_unblock(uuid,uuid,text) to service_role;
+
+-- User-authenticated creation is atomic: no orphaned partial tickets if criteria fail.
+create function public.forge_create_ticket(p_project_id uuid,p_title text,p_description text,p_type text,p_priority text,p_criteria text[])
+returns uuid language plpgsql security invoker set search_path='' as $$
+declare t uuid;
+begin
+ if auth.uid() is null then raise insufficient_privilege using message='Sign in to create tickets'; end if;
+ if btrim(coalesce(p_title,''))='' or btrim(coalesce(p_description,''))='' or coalesce(cardinality(p_criteria),0) not between 1 and 30
+   or exists(select 1 from unnest(p_criteria) c where c is null or length(btrim(c)) not between 1 and 500) then
+   raise check_violation using message='Title, description and 1–30 acceptance criteria of up to 500 characters are required';
+ end if;
+ insert into public.tickets(project_id,title,description,type,priority,status,created_by)
+ values(p_project_id,btrim(p_title),btrim(p_description),p_type,p_priority,'Backlog',auth.uid()) returning id into t;
+ insert into public.acceptance_criteria(ticket_id,text,sort_order,done)
+ select t,btrim(c.criterion),c.ordinality::integer-1,false from unnest(p_criteria) with ordinality c(criterion,ordinality);
+ return t;
+end $$;
+revoke all on function public.forge_create_ticket(uuid,text,text,text,text,text[]) from public,anon;
+grant execute on function public.forge_create_ticket(uuid,text,text,text,text,text[]) to authenticated;
