@@ -1,6 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
+import { URL } from 'node:url'
 import { stripTypeScriptTypes } from 'node:module'
 const source=readFileSync(new URL('../supabase/functions/agent-gateway/index.ts',import.meta.url),'utf8')
 const importLine="import { createClient } from 'npm:@supabase/supabase-js@2'"
@@ -15,7 +16,7 @@ function setup({rpcError=false,blocker=false,failRead='',receiptStatus=200,assig
   const rows={agent_credentials:[{id:'credential',project_id:'project',agent_id:agent.id,agents:agent,projects:project,active:true}],project_agents:[{enabled:true}],tickets:[ticket],project_direction:[{status:'defined'}],decision_requests:[],ticket_dependencies:[],ticket_runtime_blockers:blocker?[{status:'active',source_role:'QA',reason:'blocked'}]:[],orchestrator_leases:[],agent_runs:[],ticket_comments:[],acceptance_criteria:[]}
   const client={from(table){let single=false,op='select';const q={select(){return q},eq(){return q},in(){return q},order(){return q},limit(){return q},maybeSingle(){single=true;return q},single(){single=true;return q},update(value){op='update';writes.push({table,op,value});return q},insert(value){op='insert';writes.push({table,op,value});return q},then(resolve,reject){return Promise.resolve().then(()=>{if(failRead===table&&op==='select')return{error:{code:'fixture'},data:null};let data=rows[table]??[];return {data:single?data[0]??null:data,error:null}}).then(resolve,reject)}};return q},rpc(name,args){calls.push({name,args});return Promise.resolve(rpcError?{data:null,error:{code:'fixture'}}:{data:{http_status:receiptStatus,execution_id:exec,run_id:'run',...(receiptStatus!==200?{error:'rejected'}:{})},error:null})}}
   let handler;build({serve:x=>{handler=x},env:{get:()=> 'fixture'}},()=>client)
-  return {calls,writes,async call(body){const r=await handler(new Request('https://fixture.invalid',{method:'POST',body:JSON.stringify(body),headers:{'x-forge-agent-token':'fixture','content-type':'application/json'}}));return {status:r.status,body:await r.json()}}}
+  return {calls,writes,async call(body){const r=await handler(new globalThis.Request('https://fixture.invalid',{method:'POST',body:JSON.stringify(body),headers:{'x-forge-agent-token':'fixture','content-type':'application/json'}}));return {status:r.status,body:await r.json()}}}
 }
 for(const action of ['claim','handoff','heartbeat','release_lease']){
  test(action+' sends exactly one scoped atomic RPC and no direct workflow writes',async()=>{
