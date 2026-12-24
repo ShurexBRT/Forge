@@ -124,7 +124,7 @@ Valid results:
 - `BLOCKED`
 - `CHANGES_REQUESTED`
 
-When the ticket has an execution lease, include its `execution_id`:
+Every handoff requires a successfully claimed execution: include its `execution_id`:
 
 ```json
 {
@@ -149,6 +149,10 @@ Release PASS  -> Done
 ```
 
 Review/QA/runtime failures return to Builder. `BLOCKED` keeps the ticket in place, records the report, and releases the execution lease so a human decision does not pin an agent worker indefinitely.
+
+## Operator-only unblock
+
+An active runtime blocker cannot be cleared by an agent token. An authenticated Forge admin must call `orchestrator-dispatch` with `{"action":"unblock","ticket_id":"<ticket UUID>","reason":"<verified resolution>"}` using their own user session, or use Resolve blocker for retry in the ticket panel. Resolution, operator audit and comment commit atomically; the subsequent claim creates a new attempt. Resolving the runtime blocker does not bypass other decision/dependency gates.
 
 ## Abort / release
 

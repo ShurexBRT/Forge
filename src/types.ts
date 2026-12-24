@@ -10,7 +10,7 @@ export type TicketStatus =
 export type TicketType = 'Bug' | 'Feature' | 'Task'
 export type Priority = 'Urgent' | 'High' | 'Medium' | 'Low'
 export type AgentRole = 'Planner' | 'Builder' | 'Reviewer' | 'QA' | 'Browser' | 'Release'
-export type StageStatus = 'pending' | 'active' | 'passed' | 'failed'
+export type StageStatus = 'pending' | 'active' | 'passed' | 'failed' | 'blocked'
 export type ForgeMode = 'demo' | 'cloud'
 export type UserRole = 'admin' | 'member'
 export type ProjectAccessRole = 'member' | 'manager'
@@ -59,6 +59,7 @@ export interface Ticket {
   pullRequest?: string
   criteria: AcceptanceCriterion[]
   stages: AgentStage[]
+  runtimeBlocker?: { reason: string; sourceRole: AgentRole }
   activity: ActivityItem[]
   comments?: TicketComment[]
   createdAt: string

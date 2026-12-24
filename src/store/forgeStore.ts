@@ -8,6 +8,7 @@ import {
   createProject as createCloudProject,
   createTicket as createCloudTicket,
   fetchForgeData,
+  resolveRuntimeBlocker,
   updateCriterion,
   updateTicketStatus,
 } from '../services/forgeRepository'
@@ -100,6 +101,12 @@ export function useForgeStore(user: User | null) {
         ...ticket.activity,
       ],
     }))
+  }
+
+  async function unblockTicket(ticketId: string, reason: string) {
+    if (mode !== 'cloud' || !user) throw new Error('Cloud operator session required.')
+    await resolveRuntimeBlocker(ticketId, reason)
+    await refresh()
   }
 
   async function toggleCriterion(ticketId: string, criterionId: string) {
@@ -231,6 +238,7 @@ export function useForgeStore(user: User | null) {
     setActiveProjectId,
     moveTicket,
     toggleCriterion,
+    unblockTicket,
     addTicket,
     createProject,
     addComment,

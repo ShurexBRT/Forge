@@ -1,19 +1,16 @@
 import type { User } from '@supabase/supabase-js'
 import { supabase } from '../lib/supabase'
+import { stagesFromRuns, type AgentRunRow } from '../lib/agentStages'
 import type {
   AgentRole,
-  AgentStage,
   CreateProjectInput,
   Priority,
   Project,
-  StageStatus,
   Ticket,
   TicketComment,
   TicketStatus,
   TicketType,
 } from '../types'
-
-const AGENT_ROLES: AgentRole[] = ['Planner', 'Builder', 'Reviewer', 'QA', 'Browser', 'Release']
 
 interface ProjectRow {
   id: string
@@ -39,14 +36,7 @@ interface CommentRow {
   created_at: string
 }
 
-interface AgentRunRow {
-  id: string
-  role: AgentRole
-  status: StageStatus
-  note: string | null
-  report: string | null
-  created_at: string
-}
+interface RuntimeBlockerRow { status: 'active' | 'resolved'; reason: string; source_role: AgentRole }
 
 interface ActivityRow {
   id: string
@@ -71,6 +61,7 @@ interface TicketRow {
   acceptance_criteria?: CriterionRow[]
   ticket_comments?: CommentRow[]
   agent_runs?: AgentRunRow[]
+  ticket_runtime_blockers?: RuntimeBlockerRow | RuntimeBlockerRow[] | null
   ticket_activity?: ActivityRow[]
 }
 
@@ -100,22 +91,6 @@ function projectFromRow(row: ProjectRow): Project {
   }
 }
 
-function stagesFromRuns(runs: AgentRunRow[] = []): AgentStage[] {
-  const latest = new Map<AgentRole, AgentStage>()
-  const ordered = [...runs].sort((a, b) => a.created_at.localeCompare(b.created_at))
-
-  for (const run of ordered) {
-    latest.set(run.role, {
-      role: run.role,
-      status: run.status,
-      note: run.note ?? undefined,
-      report: run.report ?? undefined,
-    })
-  }
-
-  return AGENT_ROLES.map((role) => latest.get(role) ?? { role, status: 'pending' })
-}
-
 function commentsFromRows(rows: CommentRow[] = []): TicketComment[] {
   return [...rows]
     .sort((a, b) => a.created_at.localeCompare(b.created_at))
@@ -129,6 +104,8 @@ function commentsFromRows(rows: CommentRow[] = []): TicketComment[] {
 }
 
 function ticketFromRow(row: TicketRow, project: Project): Ticket {
+  const blockers = row.ticket_runtime_blockers
+  const activeBlocker = (Array.isArray(blockers) ? blockers : blockers ? [blockers] : []).find((item) => item.status === 'active')
   return {
     id: row.id,
     key: `${project.key}-${row.ticket_number}`,
@@ -145,6 +122,7 @@ function ticketFromRow(row: TicketRow, project: Project): Ticket {
       .sort((a, b) => a.sort_order - b.sort_order)
       .map((criterion) => ({ id: criterion.id, text: criterion.text, done: criterion.done })),
     stages: stagesFromRuns(row.agent_runs),
+    runtimeBlocker: activeBlocker ? { reason: activeBlocker.reason, sourceRole: activeBlocker.source_role } : undefined,
     comments: commentsFromRows(row.ticket_comments),
     activity: [...(row.ticket_activity ?? [])]
       .sort((a, b) => b.created_at.localeCompare(a.created_at))
@@ -176,7 +154,8 @@ export async function fetchForgeData() {
       id,ticket_number,project_id,title,description,type,priority,status,assigned_agent,branch,pull_request,created_at,
       acceptance_criteria(id,text,done,sort_order),
       ticket_comments(id,author_name,author_type,body,created_at),
-      agent_runs(id,role,status,note,report,created_at),
+      agent_runs(id,role,status,note,report,created_at,completed_at),
+      ticket_runtime_blockers(status,reason,source_role),
       ticket_activity(id,actor_name,action,created_at)
     `)
     .order('created_at', { ascending: false })
@@ -258,4 +237,12 @@ export async function addTicketComment(ticketId: string, body: string, user: Use
   })
 
   if (error) throw error
+}
+
+export async function resolveRuntimeBlocker(ticketId: string, reason: string) {
+  const { data, error } = await client().functions.invoke('orchestrator-dispatch', {
+    body: { action: 'unblock', ticket_id: ticketId, reason },
+  })
+  if (error) throw error
+  if (!data?.ok) throw new Error('The blocker was not resolved.')
 }

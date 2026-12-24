@@ -92,3 +92,5 @@ button { color: inherit; }
   .sidebar { padding-inline:8px; }
   .brand { justify-content:center;padding-inline:0 }.brand > div:last-child,.nav-item:not(.active),.sidebar-section-title,.project-item span:last-child,.sidebar-footer { display:none; }.project-item{justify-content:center;padding-inline:0}.project-key{width:32px}.nav-item.active{justify-content:center;font-size:0}.nav-item.active svg{width:18px;height:18px}.topbar{align-items:flex-start;padding:14px}.topbar p{display:none}.topbar-actions{margin-left:auto}.search-button{display:none}.kanban-board{grid-template-columns:repeat(7, 210px)}.agent-pipeline{grid-template-columns:1fr 1fr}.panel-content{padding:18px}
 }
+
+.stage-blocked{border-color:#71511e}.stage-blocked .stage-icon{color:#e7ad50;border-color:#71511e}.runtime-blocker{border:1px solid #71511e;border-radius:7px;padding:12px}.runtime-blocker p{overflow-wrap:anywhere;color:#e7ad50}

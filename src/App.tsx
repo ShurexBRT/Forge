@@ -116,7 +116,10 @@ function ForgeWorkspace({ user, signOut }: ForgeWorkspaceProps) {
 
       {selectedTicket && (
         <TicketPanel
+          key={selectedTicket.id}
           ticket={selectedTicket}
+          canVerify={isAdmin}
+          onUnblock={store.mode === 'cloud' && isAdmin ? store.unblockTicket : undefined}
           onClose={() => setSelectedTicket(null)}
           onToggleCriterion={store.toggleCriterion}
           onAddComment={store.addComment}

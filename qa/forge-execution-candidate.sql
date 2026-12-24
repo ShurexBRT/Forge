@@ -211,3 +211,131 @@ grant execute on function public.forge_execution_action(text,uuid,uuid,uuid,text
 create policy forge_runs_bound_insert_guard on public.agent_runs as restrictive for insert to authenticated with check (execution_id is null);
 create policy forge_runs_bound_update_guard on public.agent_runs as restrictive for update to authenticated using (execution_id is null) with check (execution_id is null);
 create policy forge_runs_bound_delete_guard on public.agent_runs as restrictive for delete to authenticated using (execution_id is null);
+
+-- FOR-48: role-managed workflow is independent of ordinary browser CRUD.
+-- The existing trusted operator can plan unleased tickets, while machine-owned
+-- transitions must use the transaction. Preserve all historical execution evidence.
+create function private.forge_ticket_browser_guard() returns trigger language plpgsql security invoker set search_path='' as $$
+begin
+ if current_user<>'authenticated' then return new; end if;
+ if tg_op='INSERT' then
+   if new.status<>'Backlog' or new.assigned_agent is not null then
+     raise insufficient_privilege using message='Browser tickets must start in Backlog without an assigned agent';
+   end if;
+ elsif new.id is distinct from old.id or new.project_id is distinct from old.project_id or new.created_by is distinct from old.created_by or new.ticket_number is distinct from old.ticket_number then
+   raise insufficient_privilege using message='Ticket identity is immutable';
+ elsif new.status is distinct from old.status or new.assigned_agent is distinct from old.assigned_agent then
+   if not private.current_user_is_admin() then raise insufficient_privilege using message='Only an operator can plan workflow state'; end if;
+   if exists(select 1 from public.orchestrator_leases l where l.ticket_id=old.id)
+     or exists(select 1 from public.agent_runs ar where ar.ticket_id=old.id and ar.execution_id is not null) then
+       raise insufficient_privilege using message='Use the agent execution workflow for tickets with execution history';
+   end if;
+ end if;
+ return new;
+end $$;
+revoke all on function private.forge_ticket_browser_guard() from public, anon, authenticated;
+create trigger forge_ticket_browser_guard before insert or update on public.tickets for each row execute function private.forge_ticket_browser_guard();
+
+-- This invariant deliberately runs with complete catalog visibility even during
+-- cascading project/user deletion. It cannot be called as a public RPC.
+create function private.forge_preserve_ticket_history() returns trigger language plpgsql security definer set search_path='' as $$
+begin
+ if exists(select 1 from public.orchestrator_leases where ticket_id=old.id)
+   or exists(select 1 from public.agent_runs where ticket_id=old.id and (status<>'pending' or execution_id is not null or completed_at is not null)) then
+     raise check_violation using message='Execution history must be retained; archive rather than delete this ticket or parent project';
+ end if;
+ return old;
+end $$;
+revoke all on function private.forge_preserve_ticket_history() from public, anon, authenticated;
+create trigger forge_preserve_ticket_history before delete on public.tickets for each row execute function private.forge_preserve_ticket_history();
+create policy forge_tickets_operator_delete_guard on public.tickets as restrictive for delete to authenticated using (private.current_user_is_admin());
+
+create function private.forge_ticket_has_execution(target uuid) returns boolean language sql volatile security definer set search_path='' as $$
+ select exists(select 1 from public.tickets t where t.id=target and private.can_access_project(t.project_id)
+  and (exists(select 1 from public.orchestrator_leases l where l.ticket_id=t.id)
+    or exists(select 1 from public.agent_runs r where r.ticket_id=t.id and r.execution_id is not null)));
+$$;
+revoke all on function private.forge_ticket_has_execution(uuid) from public,anon;
+grant execute on function private.forge_ticket_has_execution(uuid) to authenticated;
+create function private.forge_criteria_browser_guard() returns trigger language plpgsql security invoker set search_path='' as $$
+declare target uuid; ticket_state text; bound boolean;
+begin
+ if current_user<>'authenticated' then
+   if tg_op='DELETE' then return old; else return new; end if;
+ end if;
+ target:=case when tg_op='DELETE' then old.ticket_id else new.ticket_id end;
+ -- Serialize criterion changes against claim/handoff/release.
+ select status into ticket_state from public.tickets where id=target for update;
+ if tg_op='DELETE' and not found then return old; end if;
+ if ticket_state='Done' then raise check_violation using message='Completed ticket verification is immutable'; end if;
+ bound:=private.forge_ticket_has_execution(target);
+ if bound and (tg_op<>'UPDATE' or new.text is distinct from old.text) then
+   raise check_violation using message='Criteria scope is frozen once execution has started';
+ end if;
+ if tg_op='INSERT' then
+   if new.done and not private.current_user_is_admin() then raise insufficient_privilege using message='Only an operator may record criterion verification'; end if;
+ elsif not private.current_user_is_admin() then
+   raise insufficient_privilege using message='Only an operator may change or remove acceptance criteria';
+ elsif tg_op='UPDATE' then
+   if new.ticket_id is distinct from old.ticket_id or new.id is distinct from old.id then raise insufficient_privilege using message='Acceptance criterion identity is immutable'; end if;
+   if new.text is distinct from old.text and new.done then raise check_violation using message='Changed criterion requires fresh verification'; end if;
+ elsif exists(select 1 from public.orchestrator_leases where ticket_id=old.ticket_id) then
+   raise check_violation using message='Existing execution criteria must be retained';
+ end if;
+ if tg_op='DELETE' then return old; else return new; end if;
+end $$;
+revoke all on function private.forge_criteria_browser_guard() from public, anon, authenticated;
+create trigger forge_criteria_browser_guard before insert or update or delete on public.acceptance_criteria for each row execute function private.forge_criteria_browser_guard();
+
+-- Audit is written by the database, not by arbitrary browser payloads.
+create function private.forge_criteria_browser_audit() returns trigger language plpgsql security definer set search_path='' as $$
+declare target uuid;
+begin
+ if current_setting('role',true)<>'authenticated' or not private.current_user_is_admin() then return null; end if;
+ target:=case when tg_op='DELETE' then old.ticket_id else new.ticket_id end;
+ if not exists(select 1 from public.tickets where id=target) then return null; end if;
+ insert into public.ticket_activity(ticket_id,actor_id,actor_name,actor_type,action)
+ values(target,auth.uid(),'Operator','human',lower(tg_op)||' acceptance criterion '||
+   case when tg_op='DELETE' then old.id::text else new.id::text end||
+   case when tg_op='DELETE' then '' else ' (verified='||new.done::text||')' end);
+ return null;
+end $$;
+revoke all on function private.forge_criteria_browser_audit() from public,anon,authenticated;
+create trigger forge_criteria_browser_audit after insert or update or delete on public.acceptance_criteria for each row execute function private.forge_criteria_browser_audit();
+alter function public.log_ticket_activity() security definer;
+revoke all on function public.log_ticket_activity() from public,anon,authenticated;
+revoke insert on public.ticket_activity from authenticated,anon;
+
+-- The browser does not own specialist run results, runtime blockers, or leases.
+-- Only the existing ticket insert trigger generates the six pending placeholders.
+alter function public.create_default_agent_runs() security definer;
+revoke all on function public.create_default_agent_runs() from public,anon,authenticated;
+create policy forge_runs_service_insert_only on public.agent_runs as restrictive for insert to authenticated with check(false);
+create policy forge_runs_service_update_only on public.agent_runs as restrictive for update to authenticated using(false) with check(false);
+create policy forge_runs_service_delete_only on public.agent_runs as restrictive for delete to authenticated using(false);
+revoke insert, update, delete on public.ticket_runtime_blockers,public.orchestrator_leases from anon,authenticated;
+
+-- Operator unblock: user identity supplied only by trusted authenticated Edge path.
+create function public.forge_operator_unblock(p_actor_id uuid,p_ticket_id uuid,p_reason text)
+ returns jsonb language plpgsql security invoker set search_path='' as $$
+declare t public.tickets%rowtype; b public.ticket_runtime_blockers%rowtype; why text:=btrim(coalesce(p_reason,''));
+begin
+ if why='' or length(why)>4000 then return jsonb_build_object('http_status',400,'error','A concise reason is required'); end if;
+ perform 1 from public.profiles where id=p_actor_id and role='admin' for share;
+ if not found then return jsonb_build_object('http_status',403,'error','Operator access required'); end if;
+ select * into t from public.tickets where id=p_ticket_id for update;
+ if not found then return jsonb_build_object('http_status',404,'error','Ticket not found'); end if;
+ select * into b from public.ticket_runtime_blockers where ticket_id=t.id and status='active' for update;
+ if not found then return jsonb_build_object('http_status',404,'error','No active runtime blocker'); end if;
+ if exists(select 1 from public.orchestrator_leases where ticket_id=t.id and status='active' and lease_until>clock_timestamp()) then
+   return jsonb_build_object('http_status',409,'error','An active execution still owns this ticket');
+ end if;
+ update public.ticket_runtime_blockers set status='resolved',resolved_at=clock_timestamp(),resolved_by_actor='Operator '||p_actor_id::text,resolution_note=why where id=b.id;
+ insert into public.ticket_activity(ticket_id,actor_id,actor_name,actor_type,action)
+ values(t.id,p_actor_id,'Operator','human','Runtime blocker resolved for retry: '||why);
+ insert into public.ticket_comments(ticket_id,author_id,author_name,author_type,body)
+ values(t.id,p_actor_id,'Operator','human','Runtime blocker resolved for retry.'||chr(10)||chr(10)||'Reason: '||why);
+ return jsonb_build_object('http_status',200,'ok',true,'ticket_id',t.id);
+end $$;
+revoke all on function public.forge_operator_unblock(uuid,uuid,text) from public,anon,authenticated;
+grant execute on function public.forge_operator_unblock(uuid,uuid,text) to service_role;

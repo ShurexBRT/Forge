@@ -25,6 +25,18 @@ Deno.serve(async (req) => {
     if (!profile || profile.role !== 'admin') return json({ error: 'Admin access required' }, 403)
 
     const body = await req.json().catch(() => ({}))
+    if (body?.action === 'unblock') {
+      const ticketId = String(body?.ticket_id ?? '')
+      const reason = String(body?.reason ?? '').trim()
+      if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(ticketId) || !reason || reason.length > 4000) {
+        return json({ error: 'ticket_id and reason are required' }, 400)
+      }
+      const result = await service.rpc('forge_operator_unblock', {
+        p_actor_id: userData.user.id, p_ticket_id: ticketId, p_reason: reason,
+      })
+      if (result.error || !result.data || ![200,400,403,404,409].includes(result.data.http_status)) throw new Error('Unable to verify operator resolution')
+      return json(result.data, result.data.http_status)
+    }
     const requestedMinutes = Number(body?.lease_minutes ?? 30)
     if (!Number.isFinite(requestedMinutes)) return json({ error: 'Invalid lease duration' }, 400)
     const leaseMinutes = Math.round(Math.max(5, Math.min(120, requestedMinutes)))

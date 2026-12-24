@@ -228,18 +228,7 @@ Deno.serve(async (req) => {
     }
 
     if (action === 'unblock') {
-      const ticket = await resolveTicket()
-      if (!ticket) return json({ error: 'Ticket not found for this project' }, 404)
-      const resolutionNote = String(body?.reason ?? '').trim()
-      if (!resolutionNote) return json({ error: 'reason is required for an auditable unblock.' }, 400)
-      const { data: blocker } = await service.from('ticket_runtime_blockers').select('*').eq('ticket_id', ticket.id).eq('status', 'active').maybeSingle()
-      if (!blocker) return json({ error: 'No active runtime blocker exists for this ticket.' }, 404)
-      const now = new Date().toISOString()
-      const { error } = await service.from('ticket_runtime_blockers').update({ status: 'resolved', resolved_at: now, resolved_by_actor: agent.name, resolution_note: resolutionNote }).eq('id', blocker.id)
-      if (error) throw error
-      await service.from('ticket_activity').insert({ ticket_id: ticket.id, actor_name: agent.name, actor_type: 'agent', action: `Runtime blocker resolved for retry: ${resolutionNote}` })
-      await service.from('ticket_comments').insert({ ticket_id: ticket.id, author_name: agent.name, author_type: 'agent', body: `Runtime blocker resolved for retry.\n\nReason: ${resolutionNote}` })
-      return json({ ok: true, ticket_id: ticket.id })
+      return json({ error: 'Only an authenticated operator can resolve a runtime blocker.' }, 403)
     }
 
     if (action === 'handoff') {

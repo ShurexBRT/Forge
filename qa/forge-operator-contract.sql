@@ -24,13 +24,21 @@ begin
  select id into t from public.tickets where title='full pipeline fixture';
  begin
    update public.acceptance_criteria set done=false where ticket_id=t;
- exception when insufficient_privilege then null; end;
+ exception when insufficient_privilege or check_violation then null; end;
  if exists(select 1 from public.acceptance_criteria where ticket_id=t and not done) then raise exception 'member changed verification evidence'; end if;
  begin
    delete from public.tickets where id=t;
  exception when insufficient_privilege or check_violation then null; end;
  if not exists(select 1 from public.tickets where id=t) then raise exception 'member deleted execution history'; end if;
- raise notice 'PASS: member controls and ordinary ticket creation';
+ begin
+   insert into public.agent_runs(ticket_id,role,status) values(t,'QA','pending');
+   raise exception 'member inserted fake pending attempt';
+ exception when insufficient_privilege then null; end;
+ begin
+   insert into public.ticket_activity(ticket_id,actor_name,actor_type,action) values(t,'Operator','human','forged audit');
+   raise exception 'member forged audit';
+ exception when insufficient_privilege then null; end;
+ raise notice 'PASS: member controls, immutable attempts and ordinary ticket creation';
 end $$;
 reset role;
 
@@ -53,7 +61,11 @@ begin
    delete from public.projects where id='00000000-0000-4000-8000-000000000011';
  exception when check_violation or insufficient_privilege then null; end;
  if not exists(select 1 from public.tickets where id=t) then raise exception 'project delete erased execution history'; end if;
- raise notice 'PASS: operator audit and cascade protection';
+ begin
+   update public.acceptance_criteria set done=false where ticket_id=t;
+   raise exception 'operator changed completed verification';
+ exception when check_violation then null; end;
+ raise notice 'PASS: operator audit, completed verification and cascade protection';
 end $$;
 reset role;
 
