@@ -39,3 +39,10 @@ jobs:
             psql -X -h 127.0.0.1 -p 5432 -U postgres -d forge_replay -v ON_ERROR_STOP=1 -1 -f qa/forge-execution-candidate.sql
           fi
           psql -X -h 127.0.0.1 -p 5432 -U postgres -d forge_replay -v ON_ERROR_STOP=1 -1 -f qa/forge-execution-contract.sql
+      - name: Test committed and competing PostgreSQL transactions
+        run: python3 qa/forge-execution-concurrency.py
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - name: Verify Gateway RPC wiring
+        run: node --test --test-reporter=tap qa/forge-execution-gateway.mjs

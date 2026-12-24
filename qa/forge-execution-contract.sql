@@ -139,3 +139,69 @@ begin
  raise notice 'PASS: database-clock expiry';
 end $$;
 reset role;
+
+-- Additional independently requested checks; use committed two-session tests next.
+set local role service_role;
+do $$
+declare p uuid:='00000000-0000-4000-8000-000000000011'; owner uuid:='00000000-0000-4000-8000-000000000001';
+ ticket uuid; exec uuid; run_id uuid; cred uuid; rel uuid; qacred uuid; role_name text; res jsonb;
+begin
+ select c.id into qacred from public.agent_credentials c join public.agents a on a.id=c.agent_id where c.project_id=p and a.role='QA';
+ select c.id into rel from public.agent_credentials c join public.agents a on a.id=c.agent_id where c.project_id=p and a.role='Release';
+ insert into public.tickets(project_id,title,type,priority,status,assigned_agent,created_by) values(p,'dispatch fixture','Task','High','QA','QA',owner) returning id into ticket;
+ res:=public.forge_execution_action('reserve',qacred,ticket,null,null,'','',10,'');
+ if (res->>'http_status')::int is distinct from 200 then raise exception 'reserve failed: %',res; end if;
+ exec:=(res->>'execution_id')::uuid;
+ if exists(select 1 from public.agent_runs where execution_id=exec) then raise exception 'reserve started run prematurely'; end if;
+ res:=public.forge_execution_action('handoff',qacred,ticket,exec,'PASS','','',30,'');
+ if (res->>'http_status')::int is distinct from 409 then raise exception 'unclaimed dispatch handoff accepted'; end if;
+ res:=public.forge_execution_action('claim',qacred,ticket,exec,null,'','',30,'');
+ run_id:=(res->>'run_id')::uuid;
+ if (res->>'http_status')::int is distinct from 200 or run_id is null then raise exception 'reserved claim failed'; end if;
+ res:=public.forge_execution_action('release_lease',qacred,null,exec,null,'','',30,'fixture cancel');
+ if (res->>'http_status')::int is distinct from 200 or not exists(select 1 from public.agent_runs where id=run_id and status='failed' and completed_at is not null) then raise exception 'cancelled execution not closed'; end if;
+ raise notice 'PASS: reservation, claim, cancellation';
+
+ insert into public.tickets(project_id,title,type,priority,status,assigned_agent,created_by) values(p,'release guard fixture','Task','High','Ready to Release','Release',owner) returning id into ticket;
+ insert into public.acceptance_criteria(ticket_id,text,done) values(ticket,'must pass',false);
+ res:=public.forge_execution_action('claim',rel,ticket,null,null,'','',30,'');
+ exec:=(res->>'execution_id')::uuid;
+ res:=public.forge_execution_action('handoff',rel,ticket,exec,'PASS','','',30,'');
+ if (res->>'http_status')::int is distinct from 409 then raise exception 'release accepted unchecked criteria'; end if;
+ update public.acceptance_criteria set done=true where ticket_id=ticket;
+ res:=public.forge_execution_action('handoff',rel,ticket,exec,'PASS','','',30,'');
+ if (res->>'http_status')::int is distinct from 409 then raise exception 'release accepted absent execution evidence'; end if;
+ raise notice 'PASS: release gates';
+
+ insert into public.tickets(project_id,title,type,priority,status,assigned_agent,created_by) values(p,'full pipeline fixture','Task','High','Ready','Planner',owner) returning id into ticket;
+ insert into public.acceptance_criteria(ticket_id,text,done) values(ticket,'verified fixture',true);
+ foreach role_name in array array['Planner','Builder','Reviewer','QA','Browser','Release'] loop
+   select c.id into cred from public.agent_credentials c join public.agents a on a.id=c.agent_id where c.project_id=p and a.role=role_name;
+   res:=public.forge_execution_action('claim',cred,ticket,null,null,'','',30,'');
+   if (res->>'http_status')::int is distinct from 200 then raise exception 'pipeline claim failed %: %',role_name,res; end if;
+   exec:=(res->>'execution_id')::uuid;
+   res:=public.forge_execution_action('handoff',cred,ticket,exec,'PASS','verified','fixture report',30,'');
+   if (res->>'http_status')::int is distinct from 200 then raise exception 'pipeline handoff failed %: %',role_name,res; end if;
+ end loop;
+ if (select status from public.tickets where id=ticket) is distinct from 'Done' then raise exception 'pipeline did not finish'; end if;
+ raise notice 'PASS: six-role pipeline to Done';
+end $$;
+reset role;
+
+insert into public.project_members(project_id,user_id,access_role) values
+ ('00000000-0000-4000-8000-000000000011','00000000-0000-4000-8000-000000000001','member') on conflict do nothing;
+set local role authenticated;
+select set_config('request.jwt.claim.sub','00000000-0000-4000-8000-000000000001',true);
+do $$
+declare n bigint;
+begin
+ if not exists(select 1 from public.agent_runs where execution_id is not null) then raise exception 'member fixture cannot see bound evidence'; end if;
+ update public.agent_runs set note='unauthorized change' where execution_id is not null;
+ get diagnostics n=row_count;
+ if n<>0 then raise exception 'authenticated member changed execution evidence'; end if;
+ delete from public.agent_runs where execution_id is not null;
+ get diagnostics n=row_count;
+ if n<>0 then raise exception 'authenticated member deleted execution evidence'; end if;
+ raise notice 'PASS: member cannot update or delete machine-owned evidence';
+end $$;
+reset role;

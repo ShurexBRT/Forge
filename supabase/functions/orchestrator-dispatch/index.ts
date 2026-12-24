@@ -25,7 +25,9 @@ Deno.serve(async (req) => {
     if (!profile || profile.role !== 'admin') return json({ error: 'Admin access required' }, 403)
 
     const body = await req.json().catch(() => ({}))
-    const leaseMinutes = Math.max(5, Math.min(120, Number(body?.lease_minutes ?? 30)))
+    const requestedMinutes = Number(body?.lease_minutes ?? 30)
+    if (!Number.isFinite(requestedMinutes)) return json({ error: 'Invalid lease duration' }, 400)
+    const leaseMinutes = Math.round(Math.max(5, Math.min(120, requestedMinutes)))
     const selectorResponse = await fetch(`${url}/functions/v1/orchestrator-dry-run`, {
       method: 'POST',
       headers: { Authorization: authHeader, apikey: anonKey, 'Content-Type': 'application/json' },
@@ -37,44 +39,26 @@ Deno.serve(async (req) => {
     if (!selected) return json({ dispatched: false, reason: 'No eligible ticket', selector })
     if (!selected.agent_id || !selected.required_role) return json({ error: 'Selected ticket has no enabled agent identity', selected }, 409)
 
-    const now = new Date()
-    await service
-      .from('orchestrator_leases')
-      .update({ status: 'expired', released_at: now.toISOString(), release_reason: 'Expired before a new dispatch attempt' })
-      .eq('ticket_id', selected.ticket_id)
-      .eq('status', 'active')
-      .lte('lease_until', now.toISOString())
-
-    const leaseUntil = new Date(now.getTime() + leaseMinutes * 60_000)
-    const { data: lease, error: leaseError } = await service
-      .from('orchestrator_leases')
-      .insert({
-        ticket_id: selected.ticket_id,
-        agent_id: selected.agent_id,
-        agent_role: selected.required_role,
-        lease_until: leaseUntil.toISOString(),
-        metadata: {
-          selected_by: 'orchestrator-dispatch',
-          project_key: selected.project_key,
-          ticket_key: selected.ticket_key,
-          score: selected.score,
-          warnings: selected.warnings ?? [],
-        },
-      })
-      .select('id, ticket_id, agent_id, agent_role, execution_id, status, acquired_at, lease_until')
-      .single()
-
-    if (leaseError) {
-      if (leaseError.code === '23505') return json({ dispatched: false, reason: 'Ticket was claimed concurrently; retry selection.', selected }, 409)
-      throw leaseError
-    }
-
-    await service.from('ticket_activity').insert({
-      ticket_id: selected.ticket_id,
-      actor_name: 'Orchestrator',
-      actor_type: 'system',
-      action: `Dispatch lease reserved for ${selected.required_role} (execution ${lease.execution_id})`,
+    // Resolve a scoped active credential by ID only; never read or expose agent token material.
+    // The reservation RPC revalidates credential, project, role, guards and lease under lock.
+    const ticketResult = await service.from('tickets').select('id,project_id').eq('id', selected.ticket_id).maybeSingle()
+    if (ticketResult.error) throw new Error('Unable to verify selected ticket')
+    if (!ticketResult.data) return json({ dispatched: false, reason: 'Selected ticket no longer exists', selected }, 409)
+    const credentialResult = await service.from('agent_credentials').select('id')
+      .eq('project_id', ticketResult.data.project_id).eq('agent_id', selected.agent_id)
+      .eq('active', true).is('revoked_at', null).order('created_at').limit(1).maybeSingle()
+    if (credentialResult.error) throw new Error('Unable to verify dispatch credential')
+    if (!credentialResult.data) return json({ dispatched: false, reason: 'No active scoped credential', selected }, 409)
+    const reservation = await service.rpc('forge_execution_action', {
+      p_action: 'reserve', p_credential_id: credentialResult.data.id,
+      p_ticket_id: selected.ticket_id, p_execution_id: null, p_result: null,
+      p_note: '', p_report: '', p_extend_minutes: leaseMinutes, p_reason: '',
     })
+    if (reservation.error || !reservation.data) throw new Error('Unable to verify atomic reservation')
+    if (reservation.data.http_status !== 200 || !reservation.data.lease) {
+      return json({ dispatched: false, reason: reservation.data.error || 'Reservation rejected', selected }, [400,403,404,409].includes(reservation.data.http_status) ? reservation.data.http_status : 500)
+    }
+    const lease = reservation.data.lease
 
     return json({
       dispatched: true,
