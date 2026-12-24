@@ -1,2 +1,1 @@
-alter table public.ticket_runtime_blockers
-  add constraint ticket_runtime_blockers_ticket_unique unique (ticket_id);
+alter table public.ticket_runtime_blockers add constraint ticket_runtime_blockers_ticket_unique unique (ticket_id);
