@@ -138,9 +138,9 @@ export type Database = {
         ]
       }
       tickets: {
-        Row: { assigned_agent: string | null; branch: string | null; created_at: string; created_by: string; description: string; id: string; priority: string; project_id: string; pull_request: string | null; status: string; ticket_number: number; title: string; type: string; updated_at: string }
-        Insert: { assigned_agent?: string | null; branch?: string | null; created_at?: string; created_by: string; description?: string; id?: string; priority: string; project_id: string; pull_request?: string | null; status?: string; ticket_number?: never; title: string; type: string; updated_at?: string }
-        Update: { assigned_agent?: string | null; branch?: string | null; created_at?: string; created_by?: string; description?: string; id?: string; priority?: string; project_id?: string; pull_request?: string | null; status?: string; ticket_number?: never; title?: string; type?: string; updated_at?: string }
+        Row: { assigned_agent: string | null; branch: string | null; created_at: string; created_by: string; description: string; id: string; priority: string; project_id: string; pull_request: string | null; status: string; ticket_number: number; title: string; type: string; updated_at: string; workflow_version: string }
+        Insert: { assigned_agent?: string | null; branch?: string | null; created_at?: string; created_by: string; description?: string; id?: string; priority: string; project_id: string; pull_request?: string | null; status?: string; ticket_number?: never; title: string; type: string; updated_at?: string; workflow_version?: string }
+        Update: { assigned_agent?: string | null; branch?: string | null; created_at?: string; created_by?: string; description?: string; id?: string; priority?: string; project_id?: string; pull_request?: string | null; status?: string; ticket_number?: never; title?: string; type?: string; updated_at?: string; workflow_version?: string }
         Relationships: [{ foreignKeyName: "tickets_project_id_fkey"; columns: ["project_id"]; isOneToOne: false; referencedRelation: "projects"; referencedColumns: ["id"] }]
       }
     }

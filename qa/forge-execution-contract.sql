@@ -55,6 +55,8 @@ begin
 
  insert into public.tickets(project_id,title,type,priority,status,assigned_agent,created_by)
  values(p,'QA fixture','Task','High','QA','QA',owner) returning id into ticket;
+ update public.tickets set description='Disposable QA scope' where id=ticket;
+ insert into public.acceptance_criteria(ticket_id,text,done) values(ticket,'Disposable fixture criterion',false);
  insert into public.agent_runs(ticket_id,role,status,note,report,completed_at) values(ticket,'QA','passed','old note','old report',clock_timestamp()) returning id into oldrun;
  select to_jsonb(r) into before_run from public.agent_runs r where id=oldrun;
  select count(*) into n from public.agent_runs where ticket_id=ticket;
@@ -129,6 +131,8 @@ begin
 
  insert into public.tickets(project_id,title,type,priority,status,assigned_agent,created_by)
  values(p,'expired fixture','Task','High','QA','QA',owner) returning id into ticket;
+ update public.tickets set description='Disposable QA scope' where id=ticket;
+ insert into public.acceptance_criteria(ticket_id,text,done) values(ticket,'Disposable fixture criterion',false);
  res:=public.forge_execution_action('claim',qa,ticket,null,null,'','',30,'');
  exec:=(res->>'execution_id')::uuid;
  update public.orchestrator_leases set lease_until=clock_timestamp()-interval '1 second' where execution_id=exec;
@@ -149,6 +153,8 @@ begin
  select c.id into qacred from public.agent_credentials c join public.agents a on a.id=c.agent_id where c.project_id=p and a.role='QA';
  select c.id into rel from public.agent_credentials c join public.agents a on a.id=c.agent_id where c.project_id=p and a.role='Release';
  insert into public.tickets(project_id,title,type,priority,status,assigned_agent,created_by) values(p,'dispatch fixture','Task','High','QA','QA',owner) returning id into ticket;
+ update public.tickets set description='Disposable QA scope' where id=ticket;
+ insert into public.acceptance_criteria(ticket_id,text,done) values(ticket,'Disposable fixture criterion',false);
  res:=public.forge_execution_action('reserve',qacred,ticket,null,null,'','',10,'');
  if (res->>'http_status')::int is distinct from 200 then raise exception 'reserve failed: %',res; end if;
  exec:=(res->>'execution_id')::uuid;
@@ -163,6 +169,7 @@ begin
  raise notice 'PASS: reservation, claim, cancellation';
 
  insert into public.tickets(project_id,title,type,priority,status,assigned_agent,created_by) values(p,'release guard fixture','Task','High','Ready to Release','Release',owner) returning id into ticket;
+ update public.tickets set description='Disposable workflow scope' where id=ticket;
  insert into public.acceptance_criteria(ticket_id,text,done) values(ticket,'must pass',false);
  res:=public.forge_execution_action('claim',rel,ticket,null,null,'','',30,'');
  exec:=(res->>'execution_id')::uuid;
@@ -174,6 +181,7 @@ begin
  raise notice 'PASS: release gates';
 
  insert into public.tickets(project_id,title,type,priority,status,assigned_agent,created_by) values(p,'full pipeline fixture','Task','High','Ready','Planner',owner) returning id into ticket;
+ update public.tickets set description='Disposable workflow scope' where id=ticket;
  insert into public.acceptance_criteria(ticket_id,text,done) values(ticket,'verified fixture',true);
  foreach role_name in array array['Planner','Builder','Reviewer','QA','Browser','Release'] loop
    select c.id into cred from public.agent_credentials c join public.agents a on a.id=c.agent_id where c.project_id=p and a.role=role_name;

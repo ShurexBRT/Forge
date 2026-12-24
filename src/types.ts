@@ -59,6 +59,7 @@ export interface Ticket {
   pullRequest?: string
   criteria: AcceptanceCriterion[]
   stages: AgentStage[]
+  workflowVersion?: 'legacy' | 'atomic'
   runtimeBlocker?: { reason: string; sourceRole: AgentRole }
   activity: ActivityItem[]
   comments?: TicketComment[]

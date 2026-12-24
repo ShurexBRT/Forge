@@ -100,6 +100,8 @@ begin
  raise notice 'PASS: ordinary operator plan dispatch and claim';
  select ac.id into c from public.agent_credentials ac join public.agents a on a.id=ac.agent_id where ac.project_id=p and a.role='QA';
  insert into public.tickets(project_id,title,type,priority,status,assigned_agent,created_by) values(p,'operator unblock fixture','Task','High','QA','QA',owner) returning id into t;
+ update public.tickets set description='Disposable blocker scope' where id=t;
+ insert into public.acceptance_criteria(ticket_id,text) values(t,'Disposable criterion');
  r:=public.forge_execution_action('claim',c,t,null,null,'','',30,''); e:=(r->>'execution_id')::uuid;
  r:=public.forge_execution_action('handoff',c,t,e,'BLOCKED','needs decision','evidence',30,'');
  if (r->>'http_status')::int is distinct from 200 then raise exception 'fixture BLOCKED handoff failed'; end if;
@@ -121,5 +123,33 @@ begin
  r:=public.forge_execution_action('claim',c,t,null,null,'','',30,'');
  if (r->>'http_status')::int is distinct from 200 or (r->>'execution_id')::uuid=e then raise exception 'retry did not create new attempt'; end if;
  raise notice 'PASS: atomic owner unblock and fresh attempt';
+end $$;
+reset role;
+
+-- Explicit legacy replan must not modify historical agent rows or permit silent dispatch.
+set local role service_role;
+do $$
+declare p uuid:='00000000-0000-4000-8000-000000000011'; owner uuid:='00000000-0000-4000-8000-000000000001'; admin uuid:='00000000-0000-4000-8000-000000000002'; t uuid; qa uuid; planner uuid; historic uuid; original jsonb; r jsonb;
+begin
+ insert into public.tickets(project_id,title,description,type,priority,status,assigned_agent,created_by,workflow_version)
+ values(p,'legacy reconciliation fixture','Actual legacy scope','Task','High','QA','QA',owner,'legacy') returning id into t;
+ insert into public.agent_runs(ticket_id,role,status,report,completed_at) values(t,'Builder','passed','preserve old evidence',clock_timestamp()) returning id into historic;
+ select to_jsonb(ar) into original from public.agent_runs ar where id=historic;
+ select c.id into qa from public.agent_credentials c join public.agents a on a.id=c.agent_id where c.project_id=p and a.role='QA';
+ select c.id into planner from public.agent_credentials c join public.agents a on a.id=c.agent_id where c.project_id=p and a.role='Planner';
+ r:=public.forge_execution_action('claim',qa,t,null,null,'','',30,'');
+ if (r->>'http_status')::int<>409 or exists(select 1 from public.orchestrator_leases where ticket_id=t) then raise exception 'legacy auto-claimed'; end if;
+ r:=public.forge_operator_replan_legacy(admin,t,'reviewed legacy scope');
+ if (r->>'http_status')::int<>409 then raise exception 'legacy with no criteria was replanned'; end if;
+ insert into public.acceptance_criteria(ticket_id,text) values(t,'Actually specified criterion');
+ r:=public.forge_operator_replan_legacy(owner,t,'unauthorized');
+ if (r->>'http_status')::int<>403 then raise exception 'member replanned legacy'; end if;
+ r:=public.forge_operator_replan_legacy(admin,t,'reviewed legacy scope');
+ if (r->>'http_status')::int<>200 or not exists(select 1 from public.tickets where id=t and status='Ready' and assigned_agent='Planner' and workflow_version='atomic') then raise exception 'legacy replan failed: %',r; end if;
+ if (select to_jsonb(ar) from public.agent_runs ar where id=historic) is distinct from original then raise exception 'replan changed historical evidence'; end if;
+ if not exists(select 1 from public.ticket_activity where ticket_id=t and actor_id=admin and action like 'Legacy ticket replanned%') then raise exception 'legacy replan audit missing'; end if;
+ r:=public.forge_execution_action('claim',planner,t,null,null,'','',30,'');
+ if (r->>'http_status')::int<>200 then raise exception 'replanned legacy ticket cannot start from Planner'; end if;
+ raise notice 'PASS: explicit audited legacy replan preserves historical evidence';
 end $$;
 reset role;

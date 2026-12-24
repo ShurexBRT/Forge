@@ -66,6 +66,11 @@ const memberHeaders = { Authorization:'Bearer '+member.bearer }
 const dispatch = (headers, body, expected) => call('orchestrator-dispatch',body,headers,expected)
 const gateway = (role, body, expected=200) => call('agent-gateway',body,{'x-forge-agent-token':tokens.get(role)},expected)
 await dispatch(memberHeaders,{project_key:project.key},403)
+const legacy = ok(await service.from('tickets').insert({project_id:project.id,title:'Legacy HTTP fixture',description:'Existing legacy scope',type:'Task',priority:'Low',status:'QA',assigned_agent:'QA',workflow_version:'legacy',created_by:admin.user.id}).select().single(),'legacy ticket')
+ok(await service.from('acceptance_criteria').insert({ticket_id:legacy.id,text:'Preserved legacy criterion'}),'legacy criterion')
+const legacyHistory = ok(await service.from('agent_runs').insert({ticket_id:legacy.id,role:'Builder',status:'passed',report:'Historic evidence',completed_at:new Date().toISOString()}).select().single(),'legacy history')
+await gateway('QA',{action:'claim',ticket_id:legacy.id},409)
+await dispatch(memberHeaders,{action:'replan_legacy',ticket_id:legacy.id,reason:'unauthorized'},403)
 const key = project.key+'-'+ticket.ticket_number
 for (const role of roles) {
   let reservation = await dispatch(adminHeaders,{project_key:project.key},201)
@@ -111,3 +116,9 @@ assert.equal(final.agent_runs.filter(run=>run.role==='QA'&&run.execution_id).len
 assert.ok(final.ticket_activity.some(entry=>entry.actor_type==='human'&&entry.action.includes('Runtime blocker resolved')))
 assert.ok((await admin.client.from('acceptance_criteria').update({done:false}).eq('id',criterion.id)).error)
 console.log('PASS: authentic local Supabase HTTP six-role workflow, operator BLOCKED/retry and Release gate')
+await dispatch(adminHeaders,{action:'replan_legacy',ticket_id:legacy.id,reason:'Explicit operator decision for fixture'},200)
+const replanned = ok(await admin.client.from('tickets').select('status,assigned_agent,workflow_version').eq('id',legacy.id).single(),'legacy replan')
+assert.deepEqual(replanned,{status:'Ready',assigned_agent:'Planner',workflow_version:'atomic'})
+const preserved = ok(await service.from('agent_runs').select().eq('id',legacyHistory.id).single(),'preserved history')
+assert.deepEqual(preserved,legacyHistory)
+console.log('PASS: legacy ticket held then explicitly replanned; prior evidence unchanged')

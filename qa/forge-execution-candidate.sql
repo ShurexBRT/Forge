@@ -1,4 +1,7 @@
 -- FOR-47 candidate, exercised only by disposable CI. Not a production migration yet.
+-- Existing tickets are held for operator reconciliation, not rewritten or silently redispatched.
+alter table public.tickets add column workflow_version text not null default 'legacy' check(workflow_version in ('legacy','atomic'));
+alter table public.tickets alter column workflow_version set default 'atomic';
 alter table public.agent_runs add column execution_id uuid unique
  references public.orchestrator_leases(execution_id) deferrable initially deferred;
 alter table public.orchestrator_leases add column handoff_hash text, add column handoff_receipt jsonb,
@@ -72,6 +75,12 @@ begin
    else false end;
  if p_action<>'release_lease' and not v_valid then return jsonb_build_object('http_status',409,'error','Role cannot execute the current ticket status'); end if;
 
+ if p_action in ('claim','reserve') then
+   if t.workflow_version<>'atomic' then return jsonb_build_object('http_status',409,'error','Legacy ticket requires operator replan'); end if;
+   if btrim(t.description)='' or not exists(select 1 from public.acceptance_criteria where ticket_id=t.id) then
+     return jsonb_build_object('http_status',409,'error','Ticket needs a description and acceptance criteria');
+   end if;
+ end if;
  if p_action in ('claim','reserve') or (p_action='handoff' and p_result='PASS') then
    -- Lock present guard rows before rechecking. Ticket FOR UPDATE also serializes
    -- new child inserts which require its FK lock.
@@ -220,12 +229,16 @@ create function private.forge_ticket_browser_guard() returns trigger language pl
 begin
  if current_user<>'authenticated' then return new; end if;
  if tg_op='INSERT' then
-   if new.status<>'Backlog' or new.assigned_agent is not null then
+   if new.status<>'Backlog' or new.assigned_agent is not null or new.workflow_version<>'atomic' then
      raise insufficient_privilege using message='Browser tickets must start in Backlog without an assigned agent';
    end if;
- elsif new.id is distinct from old.id or new.project_id is distinct from old.project_id or new.created_by is distinct from old.created_by or new.ticket_number is distinct from old.ticket_number then
+ elsif new.id is distinct from old.id or new.project_id is distinct from old.project_id or new.created_by is distinct from old.created_by or new.ticket_number is distinct from old.ticket_number or new.workflow_version is distinct from old.workflow_version then
    raise insufficient_privilege using message='Ticket identity is immutable';
+ elsif (new.title is distinct from old.title or new.description is distinct from old.description or new.type is distinct from old.type)
+    and old.workflow_version='atomic' and private.forge_ticket_has_execution(old.id) then
+   raise insufficient_privilege using message='Execution scope is frozen after work starts';
  elsif new.status is distinct from old.status or new.assigned_agent is distinct from old.assigned_agent then
+   if old.workflow_version='legacy' then raise insufficient_privilege using message='Use audited legacy replan'; end if;
    if not private.current_user_is_admin() then raise insufficient_privilege using message='Only an operator can plan workflow state'; end if;
    if private.forge_ticket_has_execution(old.id) then
      raise insufficient_privilege using message='Use the agent execution workflow for tickets with execution history';
@@ -267,6 +280,14 @@ create function private.forge_ticket_has_execution(target uuid) returns boolean 
 $$;
 revoke all on function private.forge_ticket_has_execution(uuid) from public,anon;
 grant execute on function private.forge_ticket_has_execution(uuid) to authenticated;
+create function private.forge_legacy_scope_editable(target uuid) returns boolean language sql volatile security definer set search_path='' as $$
+ select exists(select 1 from public.tickets t where t.id=target and t.workflow_version='legacy'
+  and private.current_user_is_admin()
+  and not exists(select 1 from public.orchestrator_leases l where l.ticket_id=t.id and l.status='active' and l.lease_until>clock_timestamp())
+  and not exists(select 1 from public.agent_runs r where r.ticket_id=t.id and r.execution_id is not null));
+$$;
+revoke all on function private.forge_legacy_scope_editable(uuid) from public,anon;
+grant execute on function private.forge_legacy_scope_editable(uuid) to authenticated;
 create function private.forge_criteria_browser_guard() returns trigger language plpgsql security invoker set search_path='' as $$
 declare target uuid; ticket_state text; bound boolean;
 begin
@@ -279,7 +300,7 @@ begin
  if tg_op='DELETE' and not found then return old; end if;
  if ticket_state='Done' then raise check_violation using message='Completed ticket verification is immutable'; end if;
  bound:=private.forge_ticket_has_execution(target);
- if bound and (tg_op<>'UPDATE' or new.text is distinct from old.text) then
+ if bound and (tg_op<>'UPDATE' or new.text is distinct from old.text) and not (tg_op='INSERT' and private.forge_legacy_scope_editable(target)) then
    raise check_violation using message='Criteria scope is frozen once execution has started';
  end if;
  if tg_op='INSERT' then
@@ -368,3 +389,29 @@ begin
 end $$;
 revoke all on function public.forge_create_ticket(uuid,text,text,text,text,text[]) from public,anon;
 grant execute on function public.forge_create_ticket(uuid,text,text,text,text,text[]) to authenticated;
+
+-- Explicit owner replan preserves all historical rows. No automatic migration of legacy tickets.
+create function public.forge_operator_replan_legacy(p_actor_id uuid,p_ticket_id uuid,p_reason text)
+returns jsonb language plpgsql security invoker set search_path='' as $$
+declare t public.tickets%rowtype; why text:=btrim(coalesce(p_reason,''));
+begin
+ if why='' or length(why)>4000 then return jsonb_build_object('http_status',400,'error','A concise reason is required'); end if;
+ perform 1 from public.profiles where id=p_actor_id and role='admin' for share;
+ if not found then return jsonb_build_object('http_status',403,'error','Operator access required'); end if;
+ select * into t from public.tickets where id=p_ticket_id for update;
+ if not found then return jsonb_build_object('http_status',404,'error','Ticket not found'); end if;
+ if t.workflow_version<>'legacy' or t.status='Done' then return jsonb_build_object('http_status',409,'error','Only unfinished legacy tickets can be replanned'); end if;
+ if btrim(t.description)='' or not exists(select 1 from public.acceptance_criteria where ticket_id=t.id) then return jsonb_build_object('http_status',409,'error','Add a description and real acceptance criteria first'); end if;
+ if exists(select 1 from public.agent_runs where ticket_id=t.id and execution_id is not null)
+  or exists(select 1 from public.orchestrator_leases where ticket_id=t.id and status='active' and lease_until>clock_timestamp()) then
+   return jsonb_build_object('http_status',409,'error','Existing bound execution or live lease must be reconciled first');
+ end if;
+ update public.tickets set workflow_version='atomic',status='Ready',assigned_agent='Planner' where id=t.id;
+ insert into public.ticket_activity(ticket_id,actor_id,actor_name,actor_type,action)
+ values(t.id,p_actor_id,'Operator','human','Legacy ticket replanned from '||t.status||' / '||coalesce(t.assigned_agent,'unassigned')||': '||why);
+ insert into public.ticket_comments(ticket_id,author_id,author_name,author_type,body)
+ values(t.id,p_actor_id,'Operator','human','Restart at Planner; earlier evidence retained.'||chr(10)||chr(10)||'Reason: '||why);
+ return jsonb_build_object('http_status',200,'ok',true,'ticket_id',t.id);
+end $$;
+revoke all on function public.forge_operator_replan_legacy(uuid,uuid,text) from public,anon,authenticated;
+grant execute on function public.forge_operator_replan_legacy(uuid,uuid,text) to service_role;

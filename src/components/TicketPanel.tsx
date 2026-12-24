@@ -7,6 +7,9 @@ interface TicketPanelProps {
   onClose: () => void
   onToggleCriterion: (ticketId: string, criterionId: string) => void | Promise<void>
   canVerify?: boolean
+  onReplan?: (ticketId: string, reason: string) => Promise<void>
+  onAddCriterion?: (ticketId: string, text: string) => Promise<void>
+  onEditDescription?: (ticketId: string, description: string) => Promise<void>
   onUnblock?: (ticketId: string, reason: string) => Promise<void>
   onAddComment: (ticketId: string, body: string) => void | Promise<void>
 }
@@ -19,12 +22,23 @@ const stageIcon = (status: string) => {
   return <Circle size={11} />
 }
 
-export function TicketPanel({ ticket, onClose, onToggleCriterion, onAddComment, canVerify = true, onUnblock }: TicketPanelProps) {
+export function TicketPanel({ ticket, onClose, onToggleCriterion, onAddComment, canVerify = true, onUnblock, onReplan, onAddCriterion, onEditDescription }: TicketPanelProps) {
   const [comment, setComment] = useState('')
   const [submittingComment, setSubmittingComment] = useState(false)
   const [resolution, setResolution] = useState('')
   const [resolving, setResolving] = useState(false)
   const [resolutionError, setResolutionError] = useState('')
+  const [legacyReason, setLegacyReason] = useState('')
+  const [criterionText, setCriterionText] = useState('')
+  const [legacyDescription, setLegacyDescription] = useState(ticket.description)
+  const [legacyBusy, setLegacyBusy] = useState(false)
+  const [legacyError, setLegacyError] = useState('')
+  const legacy = ticket.workflowVersion === 'legacy' && ticket.status !== 'Done'
+  async function submitLegacy(action: () => Promise<void>) {
+    setLegacyBusy(true); setLegacyError('')
+    try { await action() } catch (cause) { setLegacyError(cause instanceof Error ? cause.message : 'Operator action could not be completed.') }
+    finally { setLegacyBusy(false) }
+  }
   const comments = ticket.comments ?? []
 
   return (
@@ -45,6 +59,21 @@ export function TicketPanel({ ticket, onClose, onToggleCriterion, onAddComment, 
           <h2>{ticket.title}</h2>
           <p className="ticket-description">{ticket.description}</p>
 
+          {legacy && (
+            <section className="panel-section runtime-blocker">
+              <div className="section-heading">Legacy workflow · held for reconciliation</div>
+              <p>Restart at Planner preserves earlier reports and starts a new verified workflow.</p>
+              {onReplan && <div className="comment-form">
+                {onEditDescription && <><textarea aria-label="Legacy description" value={legacyDescription} onChange={event => setLegacyDescription(event.target.value)} />
+                  <button type="button" className="secondary-button" disabled={legacyBusy || !legacyDescription.trim() || legacyDescription === ticket.description} onClick={() => void submitLegacy(() => onEditDescription(ticket.id, legacyDescription.trim()))}>Save description</button></>}
+                {onAddCriterion && <><textarea aria-label="Add acceptance criterion" placeholder="New acceptance criterion" value={criterionText} maxLength={500} onChange={event => setCriterionText(event.target.value)} />
+                  <button type="button" className="secondary-button" disabled={legacyBusy || !criterionText.trim()} onClick={() => void submitLegacy(async () => { await onAddCriterion(ticket.id, criterionText.trim()); setCriterionText('') })}>Add criterion</button></>}
+                <textarea aria-label="Replan reason" placeholder="Explain why this legacy ticket is ready to restart" value={legacyReason} maxLength={4000} onChange={event => setLegacyReason(event.target.value)} />
+                {legacyError && <p role="alert">{legacyError}</p>}
+                <button type="button" className="secondary-button" disabled={legacyBusy || !legacyReason.trim() || !ticket.criteria.length || !ticket.description.trim()} onClick={() => void submitLegacy(() => onReplan(ticket.id, legacyReason.trim()))}>Restart at Planner</button>
+              </div>}
+            </section>
+          )}
           <div className="ticket-links">
             {ticket.branch && <span><GitBranch size={14} /> {ticket.branch}</span>}
             {ticket.pullRequest && <span><GitPullRequest size={14} /> {ticket.pullRequest}</span>}

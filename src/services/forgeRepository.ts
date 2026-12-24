@@ -56,6 +56,7 @@ interface TicketRow {
   priority: Priority
   status: TicketStatus
   assigned_agent: AgentRole | null
+  workflow_version: 'legacy' | 'atomic'
   branch: string | null
   pull_request: string | null
   created_at: string
@@ -117,6 +118,7 @@ function ticketFromRow(row: TicketRow, project: Project): Ticket {
     priority: row.priority,
     status: row.status,
     assignedAgent: row.assigned_agent ?? undefined,
+    workflowVersion: row.workflow_version,
     branch: row.branch ?? undefined,
     pullRequest: row.pull_request ?? undefined,
     criteria: [...(row.acceptance_criteria ?? [])]
@@ -152,7 +154,7 @@ export async function fetchForgeData() {
   const { data: ticketData, error: ticketError } = await db
     .from('tickets')
     .select(`
-      id,ticket_number,project_id,title,description,type,priority,status,assigned_agent,branch,pull_request,created_at,
+      id,ticket_number,project_id,title,description,type,priority,status,assigned_agent,workflow_version,branch,pull_request,created_at,
       acceptance_criteria(id,text,done,sort_order),
       ticket_comments(id,author_name,author_type,body,created_at),
       agent_runs(id,role,status,note,report,created_at,completed_at),
@@ -235,4 +237,22 @@ export async function resolveRuntimeBlocker(ticketId: string, reason: string) {
   })
   if (error) throw error
   if (!data?.ok) throw new Error('The blocker was not resolved.')
+}
+
+export async function replanLegacyTicket(ticketId: string, reason: string) {
+  const { data, error } = await client().functions.invoke('orchestrator-dispatch', {
+    body: { action: 'replan_legacy', ticket_id: ticketId, reason },
+  })
+  if (error) throw error
+  if (!data?.ok) throw new Error('Legacy ticket was not replanned.')
+}
+
+export async function addAcceptanceCriterion(ticketId: string, text: string, sortOrder: number) {
+  const { error } = await client().from('acceptance_criteria').insert({ ticket_id: ticketId, text, sort_order: sortOrder, done: false })
+  if (error) throw error
+}
+
+export async function updateTicketDescription(ticketId: string, description: string) {
+  const { error } = await client().from('tickets').update({ description }).eq('id', ticketId)
+  if (error) throw error
 }

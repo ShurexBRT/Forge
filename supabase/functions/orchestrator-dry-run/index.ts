@@ -35,26 +35,30 @@ Deno.serve(async (req) => {
     const projectIds = (projects ?? []).map((p) => p.id)
     if (!projectIds.length) return json({ selected: null, evaluations: [], notes: ['No matching projects.'] })
 
-    const [directionResult, decisionResult, assignmentResult, ticketResult] = await Promise.all([
+    const [directionResult, decisionResult, assignmentResult, ticketResult, credentialResult] = await Promise.all([
       service.from('project_direction').select('project_id, status').in('project_id', projectIds),
       service.from('decision_requests').select('id, project_id, ticket_id, title, status').in('project_id', projectIds).eq('status', 'open'),
-      service.from('project_agents').select('project_id, enabled, agent_id, agents(role)').in('project_id', projectIds),
-      service.from('tickets').select('id, ticket_number, project_id, title, type, priority, status, assigned_agent, created_at, updated_at').in('project_id', projectIds).in('status', ['Ready', 'In Progress', 'Review', 'QA', 'Ready to Release']),
+      service.from('project_agents').select('project_id, enabled, agent_id, agents(role,status)').in('project_id', projectIds),
+      service.from('tickets').select('id, ticket_number, project_id, title, type, priority, status, assigned_agent, description, workflow_version, created_at, updated_at').in('project_id', projectIds).in('status', ['Ready', 'In Progress', 'Review', 'QA', 'Ready to Release']),
+      service.from('agent_credentials').select('project_id,agent_id').in('project_id', projectIds).eq('active',true).is('revoked_at',null),
     ])
-    for (const r of [directionResult, decisionResult, assignmentResult, ticketResult]) if (r.error) throw r.error
+    for (const r of [directionResult, decisionResult, assignmentResult, ticketResult,credentialResult]) if (r.error) throw r.error
 
     const tickets = ticketResult.data ?? []
     const ticketIds = tickets.map((t) => t.id)
-    let deps: any[] = [], leases: any[] = [], dependencyTickets: any[] = [], runtimeBlockers: any[] = []
+    let deps: any[] = [], leases: any[] = [], dependencyTickets: any[] = [], runtimeBlockers: any[] = [], criteria: any[] = []
     if (ticketIds.length) {
-      const [depResult, leaseResult, blockerResult] = await Promise.all([
+      const [depResult, leaseResult, blockerResult, criteriaResult] = await Promise.all([
         service.from('ticket_dependencies').select('ticket_id, depends_on_ticket_id').in('ticket_id', ticketIds),
         service.from('orchestrator_leases').select('ticket_id, execution_id, agent_id, agent_role, status, lease_until, acquired_at').in('ticket_id', ticketIds).eq('status', 'active'),
         service.from('ticket_runtime_blockers').select('ticket_id, source_role, reason, created_at').in('ticket_id', ticketIds).eq('status', 'active'),
+        service.from('acceptance_criteria').select('ticket_id').in('ticket_id',ticketIds),
       ])
       if (depResult.error) throw depResult.error
       if (leaseResult.error) throw leaseResult.error
       if (blockerResult.error) throw blockerResult.error
+      if (criteriaResult.error) throw criteriaResult.error
+      criteria = criteriaResult.data ?? []
       deps = depResult.data ?? []
       leases = leaseResult.data ?? []
       runtimeBlockers = blockerResult.data ?? []
@@ -72,8 +76,9 @@ Deno.serve(async (req) => {
     const rolesByProject = new Map<string, Map<string, string>>()
     for (const row of assignmentResult.data ?? []) {
       if (!row.enabled) continue
-      const role = Array.isArray(row.agents) ? row.agents[0]?.role : row.agents?.role
-      if (!role) continue
+      const agent = Array.isArray(row.agents) ? row.agents[0] : row.agents
+      const role = agent?.role
+      if (!role || agent?.status !== 'active') continue
       if (!rolesByProject.has(row.project_id)) rolesByProject.set(row.project_id, new Map())
       rolesByProject.get(row.project_id)!.set(role, row.agent_id)
     }
@@ -91,12 +96,17 @@ Deno.serve(async (req) => {
       else expiredLeaseByTicket.set(l.ticket_id, l)
     }
 
+    const credentials = new Set((credentialResult.data ?? []).map(c=>c.project_id+':'+c.agent_id))
+    const scopedTickets = new Set(criteria.map(c=>c.ticket_id))
     const evaluations = tickets.map((ticket) => {
       const project = projectById.get(ticket.project_id)
       const directionStatus = directionByProject.get(ticket.project_id) ?? 'unreviewed'
       const requiredRole = ticket.assigned_agent || fallbackRoleByStatus[ticket.status] || null
       const agentId = requiredRole ? rolesByProject.get(ticket.project_id)?.get(requiredRole) ?? null : null
       const blockers: string[] = [], warnings: string[] = []
+      if (ticket.workflow_version === 'legacy') blockers.push('Legacy ticket requires audited operator replan.')
+      if (!ticket.description?.trim() || !scopedTickets.has(ticket.id)) blockers.push('Ticket lacks description or acceptance criteria.')
+      if (agentId && !credentials.has(ticket.project_id+':'+agentId)) blockers.push('Missing active scoped agent credential.')
       if (!ticket.assigned_agent) blockers.push('Ticket has no explicit assigned role; an operator must plan it before dispatch.')
       if (!requiredRole) blockers.push('No role can be resolved for current ticket state.')
       else if (!agentId) blockers.push(`Required role ${requiredRole} is not enabled for project.`)

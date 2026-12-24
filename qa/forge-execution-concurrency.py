@@ -17,6 +17,7 @@ def rpc(action,cred,ticket,execution=None,result=None,note="",report=""):
 # Values are synthetic fixture UUIDs, never remote data.
 cred=query("select c.id from public.agent_credentials c join public.agents a on a.id=c.agent_id join public.projects p on p.id=c.project_id where p.key='FIX' and a.role='QA'")
 ticket=query("insert into public.tickets(project_id,title,type,priority,status,assigned_agent,created_by) values('00000000-0000-4000-8000-000000000011','concurrency fixture','Task','High','QA','QA','00000000-0000-4000-8000-000000000001') returning id")
+query(f"update public.tickets set description='Disposable concurrency scope' where id='{ticket}'; insert into public.acceptance_criteria(ticket_id,text) values('{ticket}','Concurrency fixture criterion')")
 with concurrent.futures.ThreadPoolExecutor(max_workers=2) as pool:
     responses=list(pool.map(lambda _: rpc("claim",cred,ticket),range(2)))
 assert sorted(r["http_status"] for r in responses)==[200,409],responses

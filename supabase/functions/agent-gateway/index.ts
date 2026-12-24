@@ -72,6 +72,7 @@ Deno.serve(async (req) => {
     async function guard(ticket: any) {
       const blockers: string[] = []
       const warnings: string[] = []
+      if (ticket.workflow_version === 'legacy') blockers.push('Legacy ticket requires audited operator replan.')
       const [directionResult, decisionsResult, depsResult, blockerResult] = await Promise.all([
         service.from('project_direction').select('status').eq('project_id', credential.project_id).maybeSingle(),
         service.from('decision_requests').select('id, title').eq('ticket_id', ticket.id).eq('status', 'open'),

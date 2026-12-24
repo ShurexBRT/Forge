@@ -29,7 +29,7 @@ export function KanbanBoard({ tickets, onOpenTicket, onMoveTicket, planningOnly 
                 {columnTickets.map((ticket) => (
                   <div key={ticket.id}>
                     <TicketCard ticket={ticket} onOpen={onOpenTicket} />
-                    {allowMove && (!planningOnly || ['Backlog', 'Ready'].includes(ticket.status)) && <select
+                    {allowMove && ticket.workflowVersion !== 'legacy' && (!planningOnly || ['Backlog', 'Ready'].includes(ticket.status)) && <select
                       className="quick-move"
                       value={ticket.status}
                       aria-label={`Move ${ticket.key}`}

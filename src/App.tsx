@@ -119,6 +119,9 @@ function ForgeWorkspace({ user, signOut }: ForgeWorkspaceProps) {
           key={selectedTicket.id}
           ticket={selectedTicket}
           canVerify={isAdmin}
+          onReplan={store.mode === 'cloud' && isAdmin ? store.replanTicket : undefined}
+          onAddCriterion={store.mode === 'cloud' && isAdmin ? store.addCriterion : undefined}
+          onEditDescription={store.mode === 'cloud' && isAdmin ? store.editDescription : undefined}
           onUnblock={store.mode === 'cloud' && isAdmin ? store.unblockTicket : undefined}
           onClose={() => setSelectedTicket(null)}
           onToggleCriterion={store.toggleCriterion}

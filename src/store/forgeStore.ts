@@ -9,6 +9,9 @@ import {
   createTicket as createCloudTicket,
   fetchForgeData,
   resolveRuntimeBlocker,
+  replanLegacyTicket,
+  addAcceptanceCriterion,
+  updateTicketDescription,
   updateCriterion,
   updateTicketStatus,
 } from '../services/forgeRepository'
@@ -101,6 +104,25 @@ export function useForgeStore(user: User | null) {
         ...ticket.activity,
       ],
     }))
+  }
+
+  async function replanTicket(ticketId: string, reason: string) {
+    if (mode !== 'cloud' || !user) throw new Error('Cloud operator session required.')
+    await replanLegacyTicket(ticketId, reason)
+    await refresh()
+  }
+
+  async function addCriterion(ticketId: string, text: string) {
+    if (mode !== 'cloud' || !user) throw new Error('Cloud session required.')
+    const count = tickets.find(ticket => ticket.id === ticketId)?.criteria.length ?? 0
+    await addAcceptanceCriterion(ticketId, text, count)
+    await refresh()
+  }
+
+  async function editDescription(ticketId: string, description: string) {
+    if (mode !== 'cloud' || !user) throw new Error('Cloud session required.')
+    await updateTicketDescription(ticketId, description)
+    await refresh()
   }
 
   async function unblockTicket(ticketId: string, reason: string) {
@@ -240,6 +262,9 @@ export function useForgeStore(user: User | null) {
     moveTicket,
     toggleCriterion,
     unblockTicket,
+    replanTicket,
+    addCriterion,
+    editDescription,
     addTicket,
     createProject,
     addComment,
