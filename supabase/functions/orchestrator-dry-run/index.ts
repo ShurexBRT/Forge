@@ -97,6 +97,7 @@ Deno.serve(async (req) => {
       const requiredRole = ticket.assigned_agent || fallbackRoleByStatus[ticket.status] || null
       const agentId = requiredRole ? rolesByProject.get(ticket.project_id)?.get(requiredRole) ?? null : null
       const blockers: string[] = [], warnings: string[] = []
+      if (!ticket.assigned_agent) blockers.push('Ticket has no explicit assigned role; an operator must plan it before dispatch.')
       if (!requiredRole) blockers.push('No role can be resolved for current ticket state.')
       else if (!agentId) blockers.push(`Required role ${requiredRole} is not enabled for project.`)
       const decision = decisionsByTicket.get(ticket.id)
