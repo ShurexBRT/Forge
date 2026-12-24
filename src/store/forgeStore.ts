@@ -8,10 +8,14 @@ import {
   createProject as createCloudProject,
   createTicket as createCloudTicket,
   fetchForgeData,
+  resolveRuntimeBlocker,
+  replanLegacyTicket,
+  addAcceptanceCriterion,
+  updateTicketDescription,
   updateCriterion,
   updateTicketStatus,
 } from '../services/forgeRepository'
-import type { CreateProjectInput, ForgeMode, Project, Ticket, TicketStatus } from '../types'
+import type { CreateProjectInput, CreateTicketInput, ForgeMode, Project, Ticket, TicketStatus } from '../types'
 
 const STORAGE_KEY = 'forge:tickets:v1'
 
@@ -102,6 +106,31 @@ export function useForgeStore(user: User | null) {
     }))
   }
 
+  async function replanTicket(ticketId: string, reason: string) {
+    if (mode !== 'cloud' || !user) throw new Error('Cloud operator session required.')
+    await replanLegacyTicket(ticketId, reason)
+    await refresh()
+  }
+
+  async function addCriterion(ticketId: string, text: string) {
+    if (mode !== 'cloud' || !user) throw new Error('Cloud session required.')
+    const count = tickets.find(ticket => ticket.id === ticketId)?.criteria.length ?? 0
+    await addAcceptanceCriterion(ticketId, text, count)
+    await refresh()
+  }
+
+  async function editDescription(ticketId: string, description: string) {
+    if (mode !== 'cloud' || !user) throw new Error('Cloud session required.')
+    await updateTicketDescription(ticketId, description)
+    await refresh()
+  }
+
+  async function unblockTicket(ticketId: string, reason: string) {
+    if (mode !== 'cloud' || !user) throw new Error('Cloud operator session required.')
+    await resolveRuntimeBlocker(ticketId, reason)
+    await refresh()
+  }
+
   async function toggleCriterion(ticketId: string, criterionId: string) {
     const ticket = tickets.find((item) => item.id === ticketId)
     const criterion = ticket?.criteria.find((item) => item.id === criterionId)
@@ -121,17 +150,18 @@ export function useForgeStore(user: User | null) {
     updateDemoTicket(ticketId, (current) => toggleCriterionDone(current, criterionId))
   }
 
-  async function addTicket(input: Pick<Ticket, 'title' | 'description' | 'type' | 'priority'>) {
+  async function addTicket(input: CreateTicketInput) {
     if (!activeProject) return
 
     if (mode === 'cloud') {
       if (!user) return
       try {
         setError(null)
-        await createCloudTicket(activeProject, input, user)
+        await createCloudTicket(activeProject, input)
         await refresh()
       } catch (cause) {
         setError(cause instanceof Error ? cause.message : 'Could not create ticket.')
+        throw cause
       }
       return
     }
@@ -143,7 +173,7 @@ export function useForgeStore(user: User | null) {
       key: `${activeProject.key}-${nextNumber}`,
       projectId: activeProject.id,
       status: 'Backlog',
-      criteria: [],
+      criteria: input.criteria.map(text => ({ id: crypto.randomUUID(), text, done: false })),
       comments: [],
       stages: [
         { role: 'Planner', status: 'pending' },
@@ -155,7 +185,7 @@ export function useForgeStore(user: User | null) {
       ],
       activity: [{ id: crypto.randomUUID(), actor: 'Human', action: 'Created ticket', timestamp: 'Just now' }],
       createdAt: new Date().toISOString(),
-      ...input,
+      title: input.title, description: input.description, type: input.type, priority: input.priority,
     }
 
     setTickets((current) => [ticket, ...current])
@@ -231,6 +261,10 @@ export function useForgeStore(user: User | null) {
     setActiveProjectId,
     moveTicket,
     toggleCriterion,
+    unblockTicket,
+    replanTicket,
+    addCriterion,
+    editDescription,
     addTicket,
     createProject,
     addComment,
