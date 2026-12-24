@@ -50,7 +50,7 @@ begin
  insert into public.tickets(project_id,title,type,priority,status,assigned_agent,created_by)
  values(p,'no lease release','Task','High','Backlog','Release',owner) returning id into ticket;
  res:=public.forge_execution_action('handoff',rel,ticket,null,'PASS','','',30,'');
- if (res->>'http_status')::int <> 409 or (select status from public.tickets where id=ticket)<>'Backlog' then raise exception 'no-lease handoff accepted'; end if;
+ if (res->>'http_status')::int is distinct from 409 or (select status from public.tickets where id=ticket)<>'Backlog' then raise exception 'no-lease handoff accepted'; end if;
  raise notice 'PASS: lease and role status gate';
 
  insert into public.tickets(project_id,title,type,priority,status,assigned_agent,created_by)
@@ -72,7 +72,7 @@ begin
  raise notice 'PASS: claim write rollback';
 
  res:=public.forge_execution_action('claim',qa,ticket,null,null,'','',30,'');
- if (res->>'http_status')::int<>200 then raise exception 'claim failed: %',res; end if;
+ if (res->>'http_status')::int is distinct from 200 then raise exception 'claim failed: %',res; end if;
  exec:=(res->>'execution_id')::uuid; newrun:=(res->>'run_id')::uuid;
  if exec is null or newrun is null or oldrun=newrun or (select to_jsonb(r) from public.agent_runs r where id=oldrun) is distinct from before_run then raise exception 'historical attempt overwritten'; end if;
  if (select execution_id from public.agent_runs where id=newrun) is distinct from exec then raise exception 'attempt not bound'; end if;
@@ -82,14 +82,14 @@ begin
 
  select to_jsonb(l) into before_lease from public.orchestrator_leases l where execution_id=exec;
  res:=public.forge_execution_action('heartbeat',outside_qa,null,exec,null,'','',30,'');
- if (res->>'http_status')::int<>404 or (select to_jsonb(l) from public.orchestrator_leases l where execution_id=exec) is distinct from before_lease then raise exception 'cross-project heartbeat'; end if;
+ if (res->>'http_status')::int is distinct from 404 or (select to_jsonb(l) from public.orchestrator_leases l where execution_id=exec) is distinct from before_lease then raise exception 'cross-project heartbeat'; end if;
  res:=public.forge_execution_action('release_lease',outside_qa,null,exec,null,'','',30,'');
- if (res->>'http_status')::int<>404 or (select to_jsonb(l) from public.orchestrator_leases l where execution_id=exec) is distinct from before_lease then raise exception 'cross-project release'; end if;
+ if (res->>'http_status')::int is distinct from 404 or (select to_jsonb(l) from public.orchestrator_leases l where execution_id=exec) is distinct from before_lease then raise exception 'cross-project release'; end if;
  raise notice 'PASS: project-scoped heartbeat/release';
 
  insert into public.ticket_runtime_blockers(ticket_id,source_role,reason,status) values(ticket,'QA','fixture guard','active');
  res:=public.forge_execution_action('handoff',qa,ticket,exec,'PASS','note','report',30,'');
- if (res->>'http_status')::int<>409 or (select assigned_agent from public.tickets where id=ticket)<>'QA' then raise exception 'PASS bypassed active blocker'; end if;
+ if (res->>'http_status')::int is distinct from 409 or (select assigned_agent from public.tickets where id=ticket)<>'QA' then raise exception 'PASS bypassed active blocker'; end if;
  update public.ticket_runtime_blockers set status='resolved' where ticket_id=ticket;
  raise notice 'PASS: PASS handoff revalidates runtime gates';
 
@@ -119,12 +119,12 @@ begin
    raise notice 'PASS: transaction rollback at %',fail_table;
  end loop;
  receipt:=public.forge_execution_action('handoff',qa,ticket,exec,'PASS','note','report',30,'');
- if (receipt->>'http_status')::int<>200 or (select assigned_agent from public.tickets where id=ticket)<>'Browser' then raise exception 'QA PASS failed: %', receipt; end if;
+ if (receipt->>'http_status')::int is distinct from 200 or (select assigned_agent from public.tickets where id=ticket)<>'Browser' then raise exception 'QA PASS failed: %', receipt; end if;
  select count(*) into comments from public.ticket_comments where ticket_id=ticket;
  res:=public.forge_execution_action('handoff',qa,ticket,exec,'PASS','note','report',30,'');
  if res is distinct from receipt or (select count(*) from public.ticket_comments where ticket_id=ticket)<>comments then raise exception 'non-idempotent retry'; end if;
  res:=public.forge_execution_action('handoff',qa,ticket,exec,'FAIL','different','report',30,'');
- if (res->>'http_status')::int<>409 then raise exception 'conflicting retry accepted'; end if;
+ if (res->>'http_status')::int is distinct from 409 then raise exception 'conflicting retry accepted'; end if;
  raise notice 'PASS: durable idempotent receipt';
 
  insert into public.tickets(project_id,title,type,priority,status,assigned_agent,created_by)
@@ -133,9 +133,9 @@ begin
  exec:=(res->>'execution_id')::uuid;
  update public.orchestrator_leases set lease_until=clock_timestamp()-interval '1 second' where execution_id=exec;
  res:=public.forge_execution_action('heartbeat',qa,null,exec,null,'','',30,'');
- if (res->>'http_status')::int<>409 or (select lease_until from public.orchestrator_leases where execution_id=exec)>clock_timestamp() then raise exception 'expired lease revived'; end if;
+ if (res->>'http_status')::int is distinct from 409 or (select lease_until from public.orchestrator_leases where execution_id=exec)>clock_timestamp() then raise exception 'expired lease revived'; end if;
  res:=public.forge_execution_action('handoff',qa,ticket,exec,'PASS','','',30,'');
- if (res->>'http_status')::int<>409 then raise exception 'expired handoff accepted'; end if;
+ if (res->>'http_status')::int is distinct from 409 then raise exception 'expired handoff accepted'; end if;
  raise notice 'PASS: database-clock expiry';
 end $$;
 reset role;
