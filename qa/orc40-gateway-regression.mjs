@@ -31,15 +31,15 @@ function setup({ blocker = true, fail = {}, role = 'QA', ticketAssigned = 'QA', 
   }
   const mutations = []
   function from(name) {
-    let op = 'select', data, resultSingle = false, predicates = [], orderField, ascending = true, limitCount = Infinity
+    let op = 'select', data, resultSingle = false, predicates = [], orderField, ascending = true, limitCount = Infinity, inFields = []
     const q = {
       select(){return q}, eq(k,v){predicates.push(r=>r[k]===v);return q},
-      in(k,v){predicates.push(r=>v.includes(r[k]));return q}, lte(k,v){predicates.push(r=>r[k]<=v);return q},
+      in(k,v){inFields.push(k);predicates.push(r=>v.includes(r[k]));return q}, lte(k,v){predicates.push(r=>r[k]<=v);return q},
       order(k,o){orderField=k;ascending=o?.ascending!==false;return q}, limit(n){limitCount=n;return q},
       maybeSingle(){resultSingle=true;return q}, single(){resultSingle=true;return q},
       update(v){op='update';data=v;return q}, insert(v){op='insert';data=v;return q}, upsert(v){op='upsert';data=v;return q},
       then(resolve,reject){return Promise.resolve().then(()=>{
-        if(fail[name]===op) return {data:null,error:{message:'Injected '+name+' '+op+' failure',code:'XX000'}}
+        if(fail[name]===op || (typeof fail[name]==='function' && fail[name]({op,inFields,orderField}))) return {data:null,error:{message:'Injected '+name+' '+op+' failure',code:'XX000'}}
         let rows=db[name].filter(row=>predicates.every(f=>f(row)))
         if(op==='update'){rows.forEach(row=>Object.assign(row,data));mutations.push({name,op,affected:rows.length})}
         if(op==='insert'||op==='upsert'){
@@ -77,3 +77,87 @@ test('BLOCKED handoff preserves canonical status, releases lease, then suppresse
 test('stale executor cannot handoff after release',async()=>{const f=setup({blocker:false});const r=await f.call({action:'claim',ticket_key:key});assert.equal(r.status,200);assert.equal((await f.call({action:'release_lease',execution_id:r.body.execution_id})).status,200);assert.equal((await f.call({action:'handoff',ticket_key:key,execution_id:r.body.execution_id,result:'PASS'})).status,409);assert.equal(f.db.tickets[0].assigned_agent,'QA')})
 test('failed blocker upsert must not persist a partial handoff report',async()=>{const f=setup({blocker:false,fail:{ticket_runtime_blockers:'upsert'}});const r=await f.call({action:'claim',ticket_key:key});assert.equal(r.status,200);let before=f.db.ticket_comments.length;const blocked=await f.call({action:'handoff',ticket_key:key,execution_id:r.body.execution_id,result:'BLOCKED',note:'fixture blocker write failure'});assert.ok(blocked.status>=400);assert.equal(f.db.ticket_comments.length,before,'Partial write: report persisted before durable blocker commit')})
 test('explicit reason required; same-project role resolves fixture and restores eligibility',async()=>{const f=setup();assert.equal((await f.call({action:'unblock',ticket_key:key,reason:''})).status,400);assert.equal((await f.call({action:'unblock',ticket_key:key,reason:'fixture only: corrective signal'})).status,200);assert.equal(f.db.ticket_runtime_blockers[0].status,'resolved');assert.equal((await f.call({action:'claim',ticket_key:key})).status,200)})
+
+
+// FOR-46: fail closed on every safety-query error, without altering the
+// baseline ORC-40 atomic-handoff regression.
+function assertNoClaim(f, response, priorLeaseCount = 0) {
+  assert.deepEqual({
+    accepted: response.status < 400,
+    leases: f.db.orchestrator_leases.length,
+    successfulClaimWrites: f.mutations.filter(m =>
+      ['agent_runs', 'ticket_activity', 'tickets'].includes(m.name)
+    ).length,
+  }, { accepted: false, leases: priorLeaseCount, successfulClaimWrites: 0 })
+}
+for (const table of ['project_direction', 'decision_requests', 'ticket_dependencies', 'ticket_runtime_blockers']) {
+  for (const action of ['claim', 'next_ticket']) {
+    test(`FOR-46 ${table} read failure rejects ${action}`, async () => {
+      const f = setup({
+        role: 'Planner', ticketAssigned: 'Planner', status: 'Ready', blocker: false,
+        fail: { [table]: 'select' },
+      })
+      const r = await f.call({ action, ticket_key: key })
+      assertNoClaim(f, r)
+      assert.equal(f.db.tickets[0].status, 'Ready')
+    })
+  }
+}
+function addDependency(f, found = true, status = 'Done') {
+  f.db.ticket_dependencies.push({ ticket_id: 'ticket-fixture', depends_on_ticket_id: 'dependency-fixture' })
+  if (found) f.db.tickets.push({
+    id: 'dependency-fixture', project_id: 'project-fixture', ticket_number: 2,
+    title: '[FIXTURE] dependency', status, assigned_agent: 'Builder',
+  })
+}
+for (const action of ['claim', 'next_ticket']) {
+  test(`FOR-46 dependency-target read failure rejects ${action}`, async () => {
+    const f = setup({ blocker: false, fail: { tickets: q => q.op === 'select' && q.inFields.includes('id') } })
+    addDependency(f)
+    assertNoClaim(f, await f.call({ action, ticket_key: key }))
+  })
+  test(`FOR-46 missing dependency target rejects ${action}`, async () => {
+    const f = setup({ blocker: false })
+    addDependency(f, false)
+    assertNoClaim(f, await f.call({ action, ticket_key: key }))
+  })
+  test(`FOR-46 active lease lookup failure rejects ${action}`, async () => {
+    const f = setup({ blocker: false, fail: { orchestrator_leases: 'select' } })
+    assertNoClaim(f, await f.call({ action, ticket_key: key }))
+  })
+  test(`FOR-46 stale lease expiry failure rejects ${action}`, async () => {
+    const f = setup({ blocker: false, fail: { orchestrator_leases: 'update' } })
+    assertNoClaim(f, await f.call({ action, ticket_key: key }))
+  })
+}
+for (const op of ['select', 'update']) {
+  test(`FOR-46 latest lease ${op} failure rejects unverifiable handoff`, async () => {
+    const f = setup({ blocker: false, existingLease: true, fail: { orchestrator_leases: op } })
+    const executionId = op === 'select' ? 'wrong-execution' : f.db.orchestrator_leases[0].execution_id
+    const r = await f.call({ action: 'handoff', ticket_key: key, execution_id: executionId, result: 'PASS' })
+    assert.ok(r.status >= 400)
+    assert.equal(f.db.tickets[0].assigned_agent, 'QA')
+    assert.equal(f.db.ticket_comments.length, 0)
+    assert.equal(f.db.orchestrator_leases[0].status, 'active')
+  })
+}
+test('FOR-46 a genuinely absent Product Direction still allows Planner inspection only', async () => {
+  const planner = setup({ role: 'Planner', ticketAssigned: 'Planner', status: 'Ready', blocker: false })
+  planner.db.project_direction.length = 0
+  const r = await planner.call({ action: 'next_ticket' })
+  assert.equal(r.status, 200)
+  assert.equal(r.body.ticket.id, 'ticket-fixture')
+  assert.equal(r.body.guard.direction_status, 'unreviewed')
+  assert.ok(r.body.guard.warnings.length)
+  const qa = setup({ blocker: false })
+  qa.db.project_direction.length = 0
+  assert.equal((await qa.call({ action: 'claim', ticket_key: key })).status, 409)
+})
+test('FOR-46 actual dependency state, not transient absence, controls eligibility', async () => {
+  const done = setup({ blocker: false })
+  addDependency(done)
+  assert.equal((await done.call({ action: 'claim', ticket_key: key })).status, 200)
+  const pending = setup({ blocker: false })
+  addDependency(pending, true, 'Ready')
+  assert.equal((await pending.call({ action: 'claim', ticket_key: key })).status, 409)
+})
