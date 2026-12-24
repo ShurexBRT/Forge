@@ -63,7 +63,7 @@ GitHub Pages reads browser-safe Supabase values from repository variables named 
 
 ## Supabase setup
 
-`supabase/schema.sql` contains the reviewed v0.2 schema draft. It is intentionally not recorded as a migration until it has been applied to the dedicated Forge Supabase project, verified with real queries, and checked with Supabase security/performance advisors.
+`supabase/migrations/` is the ordered historical schema baseline. See [migration reconciliation and replay](docs/MIGRATION-RECONCILIATION.md) before working with any database. The stale v0.2 `supabase/schema.sql` draft is retired. Never replay historical migrations against an existing linked production project.
 
 ## Workflow philosophy
 
