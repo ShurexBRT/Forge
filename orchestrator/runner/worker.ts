@@ -1,10 +1,37 @@
-import { readFile, realpath, mkdir, writeFile, access } from 'node:fs/promises'
-import { dirname, join, resolve } from 'node:path'
-import { PreflightError, repositoryIdentity } from './preflight.ts'
+import { readFile, realpath, mkdir, writeFile, access, stat } from 'node:fs/promises'
+import { constants } from 'node:fs'
+import { dirname, isAbsolute, join, resolve } from 'node:path'
+import { isCodexAuthenticated, PreflightError, repositoryIdentity } from './preflight.ts'
 import type { Config } from './preflight.ts'
 import { isRecord } from './gateway.ts'
 import type { ExecutionPorts } from './execution.ts'
 import { runProcess } from './process.ts'
+
+type CodexCommand = { executable: string; prefixArgs: string[] }
+
+// A native executable is not JavaScript. Only the existing Windows npm shim
+// resolves to a Node entry point; reuse this descriptor for login and execution.
+export async function resolveCodexCommand(cwd: string, signal: AbortSignal, platform = process.platform): Promise<CodexCommand> {
+  try {
+    if (platform === 'win32') {
+      const shim = await runProcess('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', '(Get-Command codex.cmd -ErrorAction Stop).Source'], cwd, signal)
+      if (!isAbsolute(shim)) throw new Error()
+      const entry = await realpath(join(dirname(shim), 'node_modules', '@openai', 'codex', 'bin', 'codex.js'))
+      if (!(await stat(entry)).isFile()) throw new Error()
+      await access(entry, constants.R_OK)
+      return { executable: process.execPath, prefixArgs: [entry] }
+    }
+    const discovered = await runProcess('which', ['codex'], cwd, signal)
+    if (!isAbsolute(discovered)) throw new Error()
+    const executable = await realpath(discovered)
+    if (!(await stat(executable)).isFile()) throw new Error()
+    await access(executable, constants.X_OK)
+    return { executable, prefixArgs: [] }
+  } catch {
+    // Do not expose discovery output, paths or filesystem exceptions.
+    throw new PreflightError('Codex executable is missing, unsupported, or inaccessible. Check the local CLI installation.')
+  }
+}
 
 const schema = {
   type: 'object', additionalProperties: false, required: ['result', 'summary', 'risks'],
@@ -24,16 +51,18 @@ export async function prepareWorker(config: Config, directory: string, signal: A
   const clean = await runProcess('git', ['status', '--porcelain'], config.repoPath, signal)
   if (clean) throw new PreflightError('Commit or stash local changes before running a ticket.')
   await runProcess('gh', ['auth', 'status'], config.repoPath, signal)
-  let codex: string
-  if (process.platform === 'win32') {
-    const shim = await runProcess('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', '(Get-Command codex.cmd -ErrorAction Stop).Source'], config.repoPath, signal)
-    codex = join(dirname(shim), 'node_modules', '@openai', 'codex', 'bin', 'codex.js')
-  } else {
-    codex = await realpath(await runProcess('which', ['codex'], config.repoPath, signal))
-  }
+  const codex = await resolveCodexCommand(config.repoPath, signal)
   const npm = process.env.npm_execpath || join(dirname(process.execPath), 'node_modules', 'npm', 'bin', 'npm-cli.js')
-  await access(codex); await access(npm)
-  await runProcess(process.execPath, [codex, 'login', 'status'], config.repoPath, signal)
+  await access(npm)
+  // The native CLI reports login status on stderr on some installations.
+  // Capture it privately for this auth-only probe, never stream it into logs.
+  let login: string
+  try {
+    login = await runProcess(codex.executable, [...codex.prefixArgs, 'login', 'status'], config.repoPath, signal, undefined, 15_000, 'combined')
+  } catch {
+    throw new PreflightError('Codex authentication preflight failed. Check local Codex login and installation.')
+  }
+  if (!isCodexAuthenticated(login)) throw new PreflightError('Codex authentication was not confirmed. Run codex login status locally.')
   await runProcess('git', ['fetch', 'origin'], config.repoPath, signal)
   const baseCommit = await runProcess('git', ['rev-parse', '--verify', '--end-of-options', `${settings.baseRef}^{commit}`], config.repoPath, signal)
   if (!/^[a-f0-9]{40,64}$/.test(baseCommit)) throw new PreflightError('Could not resolve the configured base commit.')
@@ -60,7 +89,7 @@ export async function prepareWorker(config: Config, directory: string, signal: A
       'Return the requested structured summary. PASS is only a Builder result, never independent review or QA.',
       JSON.stringify(bundle),
     ].join('\n\n')
-    await runProcess(process.execPath, [codex, '-a', 'never', 'exec', '--sandbox', 'workspace-write', '--ephemeral', '--json', '--output-schema', schemaPath, '--output-last-message', resultPath, '-'], worktree, workerSignal, prompt, timeout)
+    await runProcess(codex.executable, [...codex.prefixArgs, '-a', 'never', 'exec', '--sandbox', 'workspace-write', '--ephemeral', '--json', '--output-schema', schemaPath, '--output-last-message', resultPath, '-'], worktree, workerSignal, prompt, timeout)
     let result: unknown
     try { result = JSON.parse(await readFile(resultPath, 'utf8')) } catch { throw new PreflightError('Worker did not produce a valid structured result.') }
     if (!isRecord(result) || result.result !== 'PASS' || typeof result.summary !== 'string' || !result.summary.trim() || typeof result.risks !== 'string') throw new PreflightError('Worker reported blocked work or an invalid result. Inspect its worktree.')
