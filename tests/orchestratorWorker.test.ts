@@ -1,8 +1,8 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, realpath, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
-import { prepareWorker } from '../orchestrator/runner/worker'
+import { dirname, join } from 'node:path'
+import { prepareWorker, resolveCodexCommand } from '../orchestrator/runner/worker'
 import { runProcess } from '../orchestrator/runner/process'
 import type { TicketBundle } from '../orchestrator/runner/gateway'
 import { readConfig } from '../orchestrator/runner/preflight'
@@ -28,8 +28,9 @@ async function fixture(status = 'Logged in using ChatGPT', mode = 0o700) {
   directories.push(directory)
   await mkdir(join(directory, '.forge'))
   await writeFile(join(directory, '.forge', 'runner.json'), JSON.stringify({ baseRef: 'origin/main', checks: ['test'], workerTimeoutMinutes: 1 }))
-  const codex = join(directory, 'codex native')
+  let codex = join(directory, 'codex native')
   await writeFile(codex, '#!/bin/sh\nif [ "$1" = login ]; then\n  printf "%s\\n" "' + status + '" >&2\n  exit 0\nfi\nwhile [ "$#" -gt 0 ]; do\n  if [ "$1" = --output-last-message ]; then\n    shift\n    printf \'%s\\n\' \'{"result":"PASS","summary":"fixture","risks":"none"}\' > "$1"\n    exit 0\n  fi\n  shift\ndone\nexit 1\n', { mode })
+  codex = await realpath(codex)
   const npm = join(directory, 'npm-cli.js')
   await writeFile(npm, '')
   vi.stubEnv('npm_execpath', npm)
@@ -85,5 +86,44 @@ describe.skipIf(process.platform === 'win32')('native Codex worker executable', 
     await expect(prepareWorker(config, join(directory, 'runner'), new AbortController().signal)).rejects.toThrow('Codex executable')
     expect(run.mock.calls.some(([command, args]) => command === codex || args[0] === codex)).toBe(false)
     expect(run.mock.calls.some(([command, args]) => command === 'git' && args[0] === 'fetch')).toBe(false)
+  })
+})
+
+describe('Codex discovery and platform boundary', () => {
+  it('retains the Windows Node shim descriptor, including spaces in the discovered path', async () => {
+    const directory = await mkdtemp(join(tmpdir(), 'forge windows shim '))
+    directories.push(directory)
+    const shim = join(directory, 'codex.cmd')
+    const entry = join(directory, 'node_modules', '@openai', 'codex', 'bin', 'codex.js')
+    await mkdir(dirname(entry), { recursive: true })
+    await writeFile(shim, '@echo off')
+    await writeFile(entry, 'console.error("Logged in using ChatGPT")')
+    run.mockResolvedValue(shim)
+    const signal = new AbortController().signal
+    const command = await resolveCodexCommand(directory, signal, 'win32')
+    expect(command).toEqual({ executable: process.execPath, prefixArgs: [await realpath(entry)] })
+    expect(run).toHaveBeenCalledWith('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', '(Get-Command codex.cmd -ErrorAction Stop).Source'], directory, signal)
+    await expect(actualRun(command.executable, [...command.prefixArgs, 'login', 'status'], directory, signal, undefined, 15_000, 'combined')).resolves.toBe('Logged in using ChatGPT')
+  })
+  it('rejects unavailable discovery without leaking lookup errors', async () => {
+    run.mockRejectedValue(new Error('fixture-secret-from-command'))
+    const failure = resolveCodexCommand(process.cwd(), new AbortController().signal, 'linux')
+    await expect(failure).rejects.toThrow('Codex executable is missing, unsupported, or inaccessible')
+    await expect(failure).rejects.not.toThrow('fixture-secret-from-command')
+  })
+  it('rejects a directory or missing file instead of attempting to launch it', async () => {
+    const directory = await mkdtemp(join(tmpdir(), 'forge invalid tool '))
+    directories.push(directory)
+    for (const path of [directory, join(directory, 'missing')]) {
+      run.mockResolvedValue(path)
+      await expect(resolveCodexCommand(directory, new AbortController().signal, 'linux')).rejects.toThrow('Codex executable')
+    }
+  })
+  it('keeps stderr private by default and reports only the fixed error for a failed process', async () => {
+    const signal = new AbortController().signal
+    await expect(actualRun(process.execPath, ['-e', 'console.log("stdout"); console.error("fixture-secret")'], process.cwd(), signal)).resolves.toBe('stdout')
+    const failure = actualRun(process.execPath, ['-e', 'console.error("fixture-secret"); process.exit(1)'], process.cwd(), signal, undefined, 15_000, 'combined')
+    await expect(failure).rejects.toThrow('Local process failed (exit 1)')
+    await expect(failure).rejects.not.toThrow('fixture-secret')
   })
 })

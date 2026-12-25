@@ -9,11 +9,11 @@ export function workerEnvironment(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
   return Object.fromEntries(Object.entries(env).filter(([key]) => allowed.has(key.toUpperCase())))
 }
 
-export async function runProcess(command: string, args: string[], cwd: string, signal: AbortSignal, input?: string, timeoutMs = 30 * 60_000): Promise<string> {
+export async function runProcess(command: string, args: string[], cwd: string, signal: AbortSignal, input?: string, timeoutMs = 30 * 60_000, outputMode: 'stdout' | 'combined' = 'stdout'): Promise<string> {
   signal.throwIfAborted()
   return new Promise((resolve, reject) => {
     const child = spawn(command, args, { cwd, env: workerEnvironment(process.env), windowsHide: true, detached: process.platform !== 'win32', stdio: ['pipe', 'pipe', 'pipe'], shell: false })
-    let output = '', stopped = false, stopFailure = false
+    let output = '', stderr = '', stopped = false, stopFailure = false
     let killing: Promise<void> = Promise.resolve()
     const stop = () => {
       if (stopped) return
@@ -34,14 +34,16 @@ export async function runProcess(command: string, args: string[], cwd: string, s
     const clean = () => { clearTimeout(timeout); signal.removeEventListener('abort', stop) }
     // Keep bounded output for command results, never stream raw worker logs/secrets.
     child.stdout.on('data', chunk => { output = (output + chunk.toString()).slice(-1024 * 1024) })
-    child.stderr.on('data', () => undefined)
+    child.stderr.on('data', chunk => {
+      if (outputMode === 'combined') stderr = (stderr + chunk.toString()).slice(-1024 * 1024)
+    })
     child.stdin.on('error', () => undefined)
     child.on('error', () => { clean(); reject(new PreflightError('Local process could not start. Check the configured executable.')) })
     child.on('close', async code => {
       clean(); await killing
       if (stopFailure || stopped || signal.aborted) reject(new PreflightError('Local process stopped or timed out; reconcile the execution before retrying.'))
       else if (code !== 0) reject(new PreflightError(`Local process failed (exit ${code ?? 'unknown'}). Review the worktree and verification results.`))
-      else resolve(output.trim())
+      else resolve((outputMode === 'combined' ? `${output}\n${stderr}` : output).trim())
     })
     child.stdin.end(input)
     if (signal.aborted) stop()
