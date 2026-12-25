@@ -1,0 +1,68 @@
+name: Forge local Supabase HTTP integration
+on:
+  pull_request:
+    paths:
+      - 'supabase/**'
+      - 'qa/forge-*'
+      - '.github/workflows/forge-local-http.yml'
+permissions:
+  contents: read
+jobs:
+  local-http:
+    runs-on: ubuntu-latest
+    timeout-minutes: 24
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - run: npm install --no-audit --no-fund
+      - uses: supabase/setup-cli@v1
+        with:
+          version: latest
+      - name: Create disposable local migration and configuration
+        run: |
+          supabase init
+          cat >> supabase/config.toml <<'EOF'
+          [functions.agent-gateway]
+          verify_jwt = false
+          EOF
+          test "$(find supabase/migrations -name '*_forge_atomic_execution_operator_controls.sql' -type f | wc -l)" -eq 1
+          supabase --version
+      - name: Start local Supabase only
+        run: |
+          if ! supabase start > "$RUNNER_TEMP/forge-start.log" 2>&1; then
+            tail -n 60 "$RUNNER_TEMP/forge-start.log"
+            exit 1
+          fi
+      - name: Verify actual Auth, PostgREST and Edge Runtime
+        run: |
+          supabase status -o env > "$RUNNER_TEMP/forge-local.env"
+          set -a
+          source "$RUNNER_TEMP/forge-local.env"
+          set +a
+          node qa/forge-local-http.mjs
+      - name: Install isolated Chromium test dependency
+        run: |
+          npm install --no-save --no-audit --no-fund playwright
+          npx playwright install --with-deps chromium
+      - name: Browser smoke on local authenticated Forge
+        run: |
+          supabase status -o env > "$RUNNER_TEMP/forge-local.env"
+          set -a
+          source "$RUNNER_TEMP/forge-local.env"
+          set +a
+          export VITE_SUPABASE_URL="$API_URL" VITE_SUPABASE_PUBLISHABLE_KEY="$ANON_KEY"
+          npm run dev -- --host 127.0.0.1 --port 4173 --strictPort > "$RUNNER_TEMP/forge-vite.log" 2>&1 &
+          vite_pid=$!
+          trap 'kill "$vite_pid" 2>/dev/null || true' EXIT
+          for attempt in $(seq 1 30); do
+            if curl --fail --silent http://127.0.0.1:4173/ >/dev/null; then break; fi
+            sleep 1
+          done
+          node qa/forge-browser-smoke.mjs
+      - name: Stop disposable stack
+        if: always()
+        run: if command -v supabase >/dev/null; then supabase stop --no-backup; fi

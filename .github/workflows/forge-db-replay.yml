@@ -1,0 +1,52 @@
+name: Forge disposable database replay
+on:
+  pull_request:
+    paths:
+      - 'supabase/**'
+      - 'qa/forge-*'
+      - '.github/workflows/forge-db-replay.yml'
+permissions:
+  contents: read
+jobs:
+  replay:
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    services:
+      postgres:
+        image: postgres:17.6
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: forge_fixture_only
+          POSTGRES_DB: forge_replay
+        ports:
+          - 127.0.0.1:5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres -d forge_replay"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 12
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Replay historical migration baseline and compare live catalog contract
+        run: python3 qa/forge-migration-replay.py
+      - name: Verify execution transaction contract
+        env:
+          PGPASSWORD: forge_fixture_only
+        run: |
+          if [ -f qa/forge-execution-candidate.sql ]; then
+            psql -X -h 127.0.0.1 -p 5432 -U postgres -d forge_replay -v ON_ERROR_STOP=1 -1 -f qa/forge-execution-candidate.sql
+          fi
+          psql -X -h 127.0.0.1 -p 5432 -U postgres -d forge_replay -v ON_ERROR_STOP=1 -1 -f qa/forge-execution-contract.sql
+      - name: Verify operator and member permissions
+        env:
+          PGPASSWORD: forge_fixture_only
+        run: psql -X -h 127.0.0.1 -p 5432 -U postgres -d forge_replay -v ON_ERROR_STOP=1 -1 -f qa/forge-operator-contract.sql
+      - name: Test committed and competing PostgreSQL transactions
+        run: python3 qa/forge-execution-concurrency.py
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - name: Verify Gateway RPC wiring
+        run: node --test --test-reporter=tap qa/forge-execution-gateway.mjs
