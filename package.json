@@ -22,17 +22,20 @@
     "react": "latest",
     "react-dom": "latest",
     "typescript": "latest",
-    "vite": "latest"
+    "vite": "8.3.7"
   },
   "devDependencies": {
     "@eslint/js": "latest",
     "@types/node": "^22.20.5",
     "@types/react": "latest",
     "@types/react-dom": "latest",
-    "eslint": "latest",
+    "eslint": "10.17.0",
     "eslint-plugin-react-hooks": "latest",
     "globals": "latest",
-    "typescript-eslint": "latest",
+    "typescript-eslint": "8.77.0",
     "vitest": "latest"
+  },
+  "overrides": {
+    "cross-spawn": "7.1.1"
   }
 }
