@@ -1,4 +1,5 @@
-import { readFile, realpath, mkdir, writeFile, access, stat } from 'node:fs/promises'
+import { readFile, realpath, mkdir, writeFile, access, stat, lstat, mkdtemp, rm } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
 import { constants } from 'node:fs'
 import { dirname, isAbsolute, join, resolve } from 'node:path'
 import { isCodexAuthenticated, PreflightError, repositoryIdentity } from './preflight.ts'
@@ -37,7 +38,27 @@ const schema = {
   type: 'object', additionalProperties: false, required: ['result', 'summary', 'risks'],
   properties: { result: { type: 'string', enum: ['PASS', 'BLOCKED'] }, summary: { type: 'string' }, risks: { type: 'string' } },
 }
-export async function prepareWorker(config: Config, directory: string, signal: AbortSignal): Promise<ExecutionPorts['work']> {
+export function codexWorkspaceArgs(env: NodeJS.ProcessEnv, platform = process.platform): string[] {
+  const base = ['-a', 'never', 'exec', '--sandbox', 'workspace-write', '--ephemeral']
+  if (platform === 'win32') {
+    if (env.FORGE_WINDOWS_SANDBOX !== 'mxc') throw new PreflightError('Set FORGE_WINDOWS_SANDBOX=mxc for the validated Windows workspace sandbox.')
+    return ['-c', 'windows.sandbox=mxc', ...base]
+  }
+  if (env.FORGE_WINDOWS_SANDBOX !== undefined) throw new PreflightError('FORGE_WINDOWS_SANDBOX is only supported on Windows.')
+  return base
+}
+
+export function githubGitArgs(remote: string, repository: string, args: string[]): string[] {
+  if (repositoryIdentity(remote) !== repository.toLowerCase()) throw new PreflightError('GitHub origin does not match the configured repository.')
+  return remote.startsWith('https://') ? ['-c', 'credential.helper=', '-c', 'credential.https://github.com.helper=!gh auth git-credential', '-c', 'http.followRedirects=false', ...args] : args
+}
+
+async function githubGit(config: Config, remote: string, args: string[], cwd: string, signal: AbortSignal) {
+  return runProcess('git', githubGitArgs(remote, config.repository, args), cwd, signal, undefined, 120_000, 'stdout', remote.startsWith('https://') ? 'github' : 'worker')
+}
+
+export async function verifyRuntime(config: Config, signal: AbortSignal) {
+  const workspaceArgs = codexWorkspaceArgs(process.env)
   let settings: unknown
   try { settings = JSON.parse(await readFile(join(config.repoPath, '.forge/runner.json'), 'utf8')) }
   catch { throw new PreflightError('Repository needs a valid .forge/runner.json with baseRef, checks and workerTimeoutMinutes.') }
@@ -50,7 +71,11 @@ export async function prepareWorker(config: Config, directory: string, signal: A
   const timeout = Number(settings.workerTimeoutMinutes) * 60_000
   const clean = await runProcess('git', ['status', '--porcelain'], config.repoPath, signal)
   if (clean) throw new PreflightError('Commit or stash local changes before running a ticket.')
-  await runProcess('gh', ['auth', 'status'], config.repoPath, signal)
+  const fetchOrigin = await runProcess('git', ['remote', 'get-url', '--all', 'origin'], config.repoPath, signal)
+  const pushOrigin = await runProcess('git', ['remote', 'get-url', '--push', '--all', 'origin'], config.repoPath, signal)
+  githubGitArgs(fetchOrigin, config.repository, [])
+  githubGitArgs(pushOrigin, config.repository, [])
+  await runProcess('gh', ['auth', 'status', '--hostname', 'github.com'], config.repoPath, signal, undefined, 30_000, 'stdout', 'github')
   const codex = await resolveCodexCommand(config.repoPath, signal)
   const npm = process.env.npm_execpath || join(dirname(process.execPath), 'node_modules', 'npm', 'bin', 'npm-cli.js')
   await access(npm)
@@ -63,8 +88,31 @@ export async function prepareWorker(config: Config, directory: string, signal: A
     throw new PreflightError('Codex authentication preflight failed. Check local Codex login and installation.')
   }
   if (!isCodexAuthenticated(login)) throw new PreflightError('Codex authentication was not confirmed. Run codex login status locally.')
-  await runProcess('git', ['fetch', 'origin'], config.repoPath, signal)
-  const baseCommit = await runProcess('git', ['rev-parse', '--verify', '--end-of-options', `${settings.baseRef}^{commit}`], config.repoPath, signal)
+  const baseBranch = String(settings.baseRef).slice('origin/'.length)
+  const ref = `refs/heads/${baseBranch}`
+  const remoteRef = await githubGit(config, fetchOrigin, ['ls-remote', '--exit-code', 'origin', ref], config.repoPath, signal)
+  const [remoteHash, remoteName] = remoteRef.split('\t')
+  if (!/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(remoteHash) || remoteName !== ref) throw new PreflightError('GitHub read-only base ref verification failed.')
+  const smoke = await mkdtemp(join(tmpdir(), 'forge-runtime-'))
+  try {
+    await runProcess(codex.executable, [...codex.prefixArgs, ...workspaceArgs, '--skip-git-repo-check', '-'], smoke, signal,
+      'Create only marker.txt in the current directory containing ORC_RUNTIME_OK. Do not inspect other files or use network. Reply exactly ORC_RUNTIME_OK.', 120_000)
+    const marker = join(smoke, 'marker.txt')
+    const markerStat = await lstat(marker)
+    if (!markerStat.isFile() || markerStat.size > 128 || (await readFile(marker, 'utf8')).trim() !== 'ORC_RUNTIME_OK') throw new Error('invalid marker')
+  } catch {
+    throw new PreflightError('Codex workspace-write runtime smoke failed. Check the local sandbox and login; no ticket was claimed.')
+  } finally {
+    await rm(smoke, { recursive: true, force: true })
+  }
+  signal.throwIfAborted()
+  return { baseRef: String(settings.baseRef), checks, timeout, codex, npm, fetchOrigin, pushOrigin, workspaceArgs }
+}
+
+export async function prepareWorker(config: Config, directory: string, signal: AbortSignal): Promise<ExecutionPorts['work']> {
+  const { baseRef, checks, timeout, codex, npm, fetchOrigin, pushOrigin, workspaceArgs } = await verifyRuntime(config, signal)
+  await githubGit(config, fetchOrigin, ['fetch', 'origin'], config.repoPath, signal)
+  const baseCommit = await runProcess('git', ['rev-parse', '--verify', '--end-of-options', `${baseRef}^{commit}`], config.repoPath, signal)
   if (!/^[a-f0-9]{40,64}$/.test(baseCommit)) throw new PreflightError('Could not resolve the configured base commit.')
   // Settings are captured from the operator's checkout before the agent runs.
   return async (bundle, workerSignal, save) => {
@@ -89,7 +137,7 @@ export async function prepareWorker(config: Config, directory: string, signal: A
       'Return the requested structured summary. PASS is only a Builder result, never independent review or QA.',
       JSON.stringify(bundle),
     ].join('\n\n')
-    await runProcess(codex.executable, [...codex.prefixArgs, '-a', 'never', 'exec', '--sandbox', 'workspace-write', '--ephemeral', '--json', '--output-schema', schemaPath, '--output-last-message', resultPath, '-'], worktree, workerSignal, prompt, timeout)
+    await runProcess(codex.executable, [...codex.prefixArgs, ...workspaceArgs, '--json', '--output-schema', schemaPath, '--output-last-message', resultPath, '-'], worktree, workerSignal, prompt, timeout)
     let result: unknown
     try { result = JSON.parse(await readFile(resultPath, 'utf8')) } catch { throw new PreflightError('Worker did not produce a valid structured result.') }
     if (!isRecord(result) || result.result !== 'PASS' || typeof result.summary !== 'string' || !result.summary.trim() || typeof result.risks !== 'string') throw new PreflightError('Worker reported blocked work or an invalid result. Inspect its worktree.')
@@ -97,14 +145,14 @@ export async function prepareWorker(config: Config, directory: string, signal: A
     if (head !== baseCommit) throw new PreflightError('Worker changed Git history unexpectedly; inspect before publishing.')
     const verifyCheckout = async () => {
       const currentBranch = await runProcess('git', ['symbolic-ref', '--short', 'HEAD'], worktree, workerSignal)
-      const remote = await runProcess('git', ['remote', 'get-url', '--push', 'origin'], worktree, workerSignal)
-      if (currentBranch !== branch || repositoryIdentity(remote) !== config.repository.toLowerCase()) throw new PreflightError('Worktree branch or push destination changed; inspect before publishing.')
+      const remote = await runProcess('git', ['remote', 'get-url', '--push', '--all', 'origin'], worktree, workerSignal)
+      if (currentBranch !== branch || remote !== pushOrigin) throw new PreflightError('Worktree branch or push destination changed; inspect before publishing.')
     }
     await verifyCheckout()
     let install = 'ci'
     try { await access(join(worktree, 'package-lock.json')) } catch { install = 'install' }
-    await runProcess(process.execPath, [npm, install, '--ignore-scripts', '--no-audit', '--no-fund'], worktree, workerSignal)
-    for (const check of checks) await runProcess(process.execPath, [npm, 'run', check], worktree, workerSignal)
+    await runProcess(process.execPath, [npm, install, '--ignore-scripts', '--no-audit', '--no-fund'], worktree, workerSignal, undefined, timeout, 'stdout', 'npm')
+    for (const check of checks) await runProcess(process.execPath, [npm, 'run', check], worktree, workerSignal, undefined, timeout, 'stdout', 'npm')
     await verifyCheckout()
     await save({ state: 'verified' })
     // Explicitly exclude worker output/config and common local credential files.
@@ -119,9 +167,19 @@ export async function prepareWorker(config: Config, directory: string, signal: A
     const report = `Inspected/changed:\n${result.summary}\nVerification:\n${checks.map(c => `- npm run ${c}: passed`).join('\n')}\nFindings/risks:\n${result.risks}`
     const bodyPath = join(artifacts, 'pull-request.md')
     await writeFile(bodyPath, `${ticketKey}: ${bundle.ticket.description}\n\n${report}\n\nExecution: ${executionId}\nIndependent review and QA remain required.`, { mode: 0o600 })
-    await runProcess('git', ['push', '--set-upstream', 'origin', branch], worktree, workerSignal)
+    await verifyCheckout()
+    // Do not grant the GitHub configuration to repository-controlled pre-push hooks.
+    const hook = await runProcess('git', ['rev-parse', '--path-format=absolute', '--git-path', 'hooks/pre-push'], worktree, workerSignal)
+    if (!isAbsolute(hook)) throw new PreflightError('Could not validate pre-push hook path.')
+    try {
+      await lstat(hook)
+      throw new PreflightError('A pre-push hook is present; review it before authenticated publishing.')
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error
+    }
+    await githubGit(config, pushOrigin, ['push', '--set-upstream', 'origin', branch], worktree, workerSignal)
     // Never retry PR creation automatically after a lost response.
-    const pullRequest = await runProcess('gh', ['pr', 'create', '--repo', config.repository, '--base', String(settings.baseRef).slice('origin/'.length), '--head', branch, '--draft', '--title', `${ticketKey}: ${bundle.ticket.title.slice(0, 120)}`, '--body-file', bodyPath], worktree, workerSignal)
+    const pullRequest = await runProcess('gh', ['pr', 'create', '--repo', config.repository, '--base', baseRef.slice('origin/'.length), '--head', branch, '--draft', '--title', `${ticketKey}: ${bundle.ticket.title.slice(0, 120)}`, '--body-file', bodyPath], worktree, workerSignal, undefined, 120_000, 'stdout', 'github')
     if (!pullRequest.startsWith(`https://github.com/${config.repository}/pull/`) || !/\/pull\/\d+$/.test(pullRequest)) throw new PreflightError('PR response was not recognized; reconcile GitHub before retrying.')
     await save({ state: 'pr_created', pullRequest })
     return { branch, worktree, commit, pullRequest, report }

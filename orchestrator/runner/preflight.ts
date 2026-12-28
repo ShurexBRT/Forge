@@ -1,3 +1,4 @@
+import { workerEnvironment } from './environment.ts'
 import { execFile } from 'node:child_process'
 import { realpath } from 'node:fs/promises'
 import { resolve } from 'node:path'
@@ -42,8 +43,8 @@ export async function localChecks(config: Config): Promise<Check[]> {
   const checks: Check[] = []
   try {
     const [top, origin] = await Promise.all([
-      execute('git', ['-C', config.repoPath, 'rev-parse', '--show-toplevel'], { timeout: 10_000, windowsHide: true }),
-      execute('git', ['-C', config.repoPath, 'remote', 'get-url', 'origin'], { timeout: 10_000, windowsHide: true }),
+      execute('git', ['-C', config.repoPath, 'rev-parse', '--show-toplevel'], { timeout: 10_000, windowsHide: true, env: workerEnvironment(process.env) }),
+      execute('git', ['-C', config.repoPath, 'remote', 'get-url', 'origin'], { timeout: 10_000, windowsHide: true, env: workerEnvironment(process.env) }),
     ])
     const root = await realpath(top.stdout.trim())
     const configured = await realpath(config.repoPath)
@@ -55,8 +56,8 @@ export async function localChecks(config: Config): Promise<Check[]> {
   // Fixed command, no user-controlled shell interpolation. Windows npm shims need PowerShell.
   try {
     const result = process.platform === 'win32'
-      ? await execute('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', 'codex.cmd login status; exit $LASTEXITCODE'], { timeout: 15_000, windowsHide: true })
-      : await execute('codex', ['login', 'status'], { timeout: 15_000 })
+      ? await execute('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', 'codex.cmd login status; exit $LASTEXITCODE'], { timeout: 15_000, windowsHide: true, env: workerEnvironment(process.env) })
+      : await execute('codex', ['login', 'status'], { timeout: 15_000, env: workerEnvironment(process.env) })
     const loggedIn = isCodexAuthenticated(result.stdout + result.stderr)
     checks.push({ name: 'codex', ok: loggedIn, detail: loggedIn ? 'Codex CLI reports an authenticated session; execution is not tested.' : 'Run codex login status locally to check authentication.' })
   } catch {

@@ -5,12 +5,12 @@ import { join } from 'node:path'
 import { Gateway, isUuid } from './gateway.ts'
 import { openJournal } from './journal.ts'
 import { executeTicket } from './execution.ts'
-import { prepareWorker } from './worker.ts'
+import { prepareWorker, verifyRuntime } from './worker.ts'
 
 const args = process.argv.slice(2)
 const command = args[0] || 'help'
 const asJson = args.includes('--json')
-const help = `Forge runner\n\nCommands:\n  doctor [--json]      Check repository and Codex authentication\n  preview [--json]     Read server-selected work and blockers\n  connect             Local user login and read-only preview\n  inspect ORC-N       Read ticket context with FORGE_AGENT_TOKEN\n  run ORC-N [--execution-id UUID]  Claim one Builder ticket or its exact dispatch reservation\n\nRun from the repository root with Node >=22.18.\nSee orchestrator/runner/README.md for credentials and recovery.\n`
+const help = `Forge runner\n\nCommands:\n  doctor [--json]      Check repository and Codex authentication\n  runtime [--json]     Test GitHub access and actual sandbox writes (no ticket claim)\n  preview [--json]     Read server-selected work and blockers\n  connect             Local user login and read-only preview\n  inspect ORC-N       Read ticket context with FORGE_AGENT_TOKEN\n  run ORC-N [--execution-id UUID]  Claim one Builder ticket or its exact dispatch reservation\n\nRun from the repository root with Node >=22.18.\nSee orchestrator/runner/README.md for credentials and recovery.\n`
 function print(value: unknown) {
   console.log(redact(typeof value === 'string' ? value : JSON.stringify(value, null, 2), process.env))
 }
@@ -21,7 +21,7 @@ try {
     const ticketCommand = ['inspect', 'run'].includes(command)
     const authorize = command === 'authorize'
     const reservation = command === 'run' && args.length === 4 && args[2] === '--execution-id' && isUuid(args[3]) ? args[3] : undefined
-    if (!['doctor', 'preview', 'connect', 'inspect', 'run', 'authorize'].includes(command)
+    if (!['doctor', 'runtime', 'preview', 'connect', 'inspect', 'run', 'authorize'].includes(command)
       || (ticketCommand || authorize ? args.length !== 2 && !reservation : args.slice(1).some(arg => arg !== '--json')) || (command === 'connect' && asJson)
       || (authorize && !['Builder', 'QA'].includes(args[1]))) {
       throw new PreflightError('Unknown command or option. Use help.')
@@ -54,6 +54,15 @@ try {
           } finally { await journal.close() }
         } finally { process.removeListener('SIGINT', stop); process.removeListener('SIGTERM', stop) }
       }
+    } else if (command === 'runtime') {
+      if (checks.some(c => !c.ok)) throw new PreflightError('All local checks must pass before runtime verification.')
+      const controller = new AbortController()
+      const stop = () => controller.abort()
+      process.once('SIGINT', stop); process.once('SIGTERM', stop)
+      try {
+        await verifyRuntime(config, controller.signal)
+        print(asJson ? { mode: 'runtime', project: config.project, github: 'PASS', workspaceWrite: 'PASS', executionEnabled: false } : 'PASS: GitHub read-only access and actual Codex workspace-write marker. No ticket claimed.')
+      } finally { process.removeListener('SIGINT', stop); process.removeListener('SIGTERM', stop) }
     } else if (command === 'doctor') {
       const result = { mode: 'read-only', project: config.project, checks, executionEnabled: false }
       print(asJson ? result : checks.map(c => `${c.ok ? 'OK' : 'BLOCKED'} ${c.name}: ${c.detail}`).join('\n'))

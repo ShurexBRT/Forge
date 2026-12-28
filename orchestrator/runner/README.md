@@ -9,6 +9,9 @@ Use Node 22.18+ (or Node 24+) from the Forge repository root after `npm install`
 ```powershell
 node orchestrator/runner/cli.ts doctor
 node orchestrator/runner/cli.ts doctor --json
+# Windows only, on the authorized portable test host:
+$env:FORGE_WINDOWS_SANDBOX = 'mxc'
+node orchestrator/runner/cli.ts runtime
 node orchestrator/runner/cli.ts connect
 ```
 
@@ -38,11 +41,16 @@ Configuration:
 | `FORGE_PUBLISHABLE_KEY` | Publishable key for that Supabase project |
 | `FORGE_ACCESS_TOKEN` | Unexpired admin user JWT; never a service-role key or agent token |
 | `FORGE_AGENT_TOKEN` | Optional externally provisioned project/role agent token; overrides encrypted local storage |
+| `FORGE_WINDOWS_SANDBOX` | Required on Windows: exactly `mxc`; unset on POSIX |
+| `GH_CONFIG_DIR` | Isolated local GitHub CLI configuration for runner-owned GitHub commands |
+| `NPM_CONFIG_CACHE` | Optional isolated npm cache |
 | `FORGE_AGENT_ROLE` | `Builder` (default) or `QA` for inspect; run always requires Builder |
 
 `doctor` returns exit code 1 when a prerequisite fails. `preview` returns 1 on configuration, repository, authentication, transport or response-contract failure. A valid empty queue returns 0. Codex login failure is displayed but does not prevent a read-only preview. Selection remains the server's responsibility; local tooling does not invent or rerank work. Eligible means server-eligible, not that a local worker is ready.
 
-Requests have a 15-second timeout, refuse redirects and never retry mutations automatically. Project scoping is checked both in the request and response. Raw API errors and command stderr are not printed. `doctor`, `preview`, `connect` and `inspect` never invoke a model; `run` does.
+Requests have a 15-second timeout, refuse redirects and never retry mutations automatically. Project scoping is checked both in the request and response. Raw API errors and command stderr are not printed. `doctor`, `preview`, `connect` and `inspect` never invoke a model; `runtime` and `run` do. `runtime` checks the exact GitHub fetch/push origin, authenticated GitHub CLI, read-only base ref and a real Codex workspace-write marker in a disposable directory. It does not claim a ticket, fetch, push or create a PR. The same gate runs before any claim in `run`. The model smoke uses your existing Codex allowance.
+
+For the portable Windows test host, set `CODEX_HOME`, `GH_CONFIG_DIR`, `NPM_CONFIG_CACHE`, `TEMP` and `TMP` to dedicated directories within the authorized test root. Use only `FORGE_WINDOWS_SANDBOX=mxc`; unsupported or missing settings fail closed. No approval or sandbox-bypass fallback is used. The runner passes the isolated GitHub configuration only to its authenticated GitHub commands; HTTPS uses a command-scoped GitHub credential helper, never a global Git configuration change. npm receives only its cache setting in addition to the normal worker environment. GitHub and Forge token environment variables are not passed to worker or npm children. This is environment separation, not an OS-level security boundary against a malicious same-user process. Do not run untrusted repositories or use broad personal/company credentials on shared hosts. A configured pre-push hook must be reviewed before this adapter publishes; it fails closed rather than bypassing hooks. No unattended service or schedule is installed.
 
 ## Authorize a role
 

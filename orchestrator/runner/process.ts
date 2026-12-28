@@ -1,18 +1,15 @@
 import { spawn } from 'node:child_process'
 import { execFile } from 'node:child_process'
 import { promisify } from 'node:util'
+import { workerEnvironment, type ProcessPurpose } from './environment.ts'
+export { workerEnvironment } from './environment.ts'
 import { PreflightError } from './preflight.ts'
 
 const execute = promisify(execFile)
-export function workerEnvironment(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
-  const allowed = new Set(['PATH', 'PATHEXT', 'SYSTEMROOT', 'WINDIR', 'COMSPEC', 'TEMP', 'TMP', 'TMPDIR', 'HOME', 'USERPROFILE', 'APPDATA', 'LOCALAPPDATA', 'PROGRAMFILES', 'PROGRAMFILES(X86)', 'PROGRAMDATA', 'CODEX_HOME', 'LANG', 'LC_ALL'])
-  return Object.fromEntries(Object.entries(env).filter(([key]) => allowed.has(key.toUpperCase())))
-}
-
-export async function runProcess(command: string, args: string[], cwd: string, signal: AbortSignal, input?: string, timeoutMs = 30 * 60_000, outputMode: 'stdout' | 'combined' = 'stdout'): Promise<string> {
+export async function runProcess(command: string, args: string[], cwd: string, signal: AbortSignal, input?: string, timeoutMs = 30 * 60_000, outputMode: 'stdout' | 'combined' = 'stdout', purpose: ProcessPurpose = 'worker'): Promise<string> {
   signal.throwIfAborted()
   return new Promise((resolve, reject) => {
-    const child = spawn(command, args, { cwd, env: workerEnvironment(process.env), windowsHide: true, detached: process.platform !== 'win32', stdio: ['pipe', 'pipe', 'pipe'], shell: false })
+    const child = spawn(command, args, { cwd, env: workerEnvironment(process.env, purpose), windowsHide: true, detached: process.platform !== 'win32', stdio: ['pipe', 'pipe', 'pipe'], shell: false })
     let output = '', stderr = '', stopped = false, stopFailure = false
     let killing: Promise<void> = Promise.resolve()
     const stop = () => {
@@ -21,7 +18,7 @@ export async function runProcess(command: string, args: string[], cwd: string, s
       killing = (async () => {
         if (!child.pid) return
         try {
-          if (process.platform === 'win32') await execute('taskkill.exe', ['/PID', String(child.pid), '/T', '/F'], { windowsHide: true })
+          if (process.platform === 'win32') await execute('taskkill.exe', ['/PID', String(child.pid), '/T', '/F'], { windowsHide: true, env: workerEnvironment(process.env) })
           else process.kill(-child.pid, 'SIGKILL')
         } catch {
           // Do not release ownership if termination cannot be confirmed.
