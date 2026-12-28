@@ -23,11 +23,15 @@ const commit = 'a'.repeat(40)
 const id = '11111111-1111-4111-8111-111111111111'
 const executionId = '22222222-2222-4222-8222-222222222222'
 
-async function fixture(status = 'Logged in using ChatGPT', mode = 0o700) {
+async function fixture(status = 'Logged in using ChatGPT', mode = 0o700, addHookAfterNpm = false) {
   const directory = await mkdtemp(join(tmpdir(), 'forge worker '))
   directories.push(directory)
   await mkdir(join(directory, '.forge'))
   await writeFile(join(directory, '.forge', 'runner.json'), JSON.stringify({ baseRef: 'origin/main', checks: ['test'], workerTimeoutMinutes: 1 }))
+  const toolsDirectory = await mkdtemp(join(tmpdir(),'forge trusted tools '))
+  directories.push(toolsDirectory)
+  const git = join(toolsDirectory,'git'), gh = join(toolsDirectory,'gh')
+  for (const executable of [git, gh]) await writeFile(executable,'#!/bin/sh\nexit 0\n',{mode:0o700})
   let codex = join(directory, 'codex native')
   await writeFile(codex, '#!/bin/sh\nif [ "$1" = login ]; then\n  printf "%s\\n" "' + status + '" >&2\n  exit 0\nfi\nwhile [ "$#" -gt 0 ]; do\n  if [ "$1" = --skip-git-repo-check ]; then\n    printf ORC_RUNTIME_OK > marker.txt\n    exit 0\n  fi\n  if [ "$1" = --output-last-message ]; then\n    shift\n    printf \'%s\\n\' \'{"result":"PASS","summary":"fixture","risks":"none"}\' > "$1"\n    exit 0\n  fi\n  shift\ndone\nexit 1\n', { mode })
   codex = await realpath(codex)
@@ -35,29 +39,33 @@ async function fixture(status = 'Logged in using ChatGPT', mode = 0o700) {
   await writeFile(npm, '')
   vi.stubEnv('npm_execpath', npm)
   run.mockImplementation(async (...call) => {
-    const [command, args] = call
-    if (command === 'which') return codex
+    const [command, originalArgs] = call
+    const args = originalArgs[0] === '-C' ? originalArgs.slice(2) : originalArgs
+    if (command === 'which') return args[0] === 'git' ? git : args[0] === 'gh' ? gh : codex
     // Delegate actual executable launch, not an imitation of stdout/status.
     // The old Node-wrapper path deliberately fails for this non-JS executable.
     if (command === codex || args[0] === codex) return actualRun(...call)
-    if (command === 'git') {
+    if (command === git) {
       if (args[0] === 'worktree') {
         await mkdir(args[4], { recursive: true })
         await writeFile(join(args[4], 'AGENTS.md'), 'fixture')
       }
       if (args.includes('ls-remote')) return commit + '\trefs/heads/main'
-      if (args.includes('hooks/pre-push')) return join(directory, 'missing-hook')
+      if (args.includes('--git-path')) return join(directory, 'missing-hook')
       if (args[0] === 'rev-parse') return commit
       if (args[0] === 'symbolic-ref') return 'codex/for-49-22222222'
       if (args[0] === 'remote') return 'https://github.com/ShurexBRT/Forge.git'
       if (args[0] === 'diff' && args.includes('--name-only')) return 'changed.ts'
       return ''
     }
-    if (command === 'gh') return args[0] === 'pr' ? 'https://github.com/ShurexBRT/Forge/pull/999' : ''
-    if (command === process.execPath && args[0] === npm) return ''
+    if (command === gh) return args[0] === 'pr' ? 'https://github.com/ShurexBRT/Forge/pull/999' : ''
+    if (command === process.execPath && args[0] === npm) {
+      if (addHookAfterNpm && args[1] === 'run') await writeFile(join(directory, 'missing-hook'), 'untrusted hook')
+      return ''
+    }
     throw new Error('Unexpected fixture command')
   })
-  return { directory, codex, config: readConfig({ FORGE_PROJECT_KEY: 'FOR' }, directory) }
+  return { directory, codex, git, gh, config: readConfig({ FORGE_PROJECT_KEY: 'FOR' }, directory) }
 }
 function bundle(): TicketBundle {
   return {
@@ -70,24 +78,39 @@ function bundle(): TicketBundle {
 
 describe.skipIf(process.platform === 'win32')('native Codex worker executable', () => {
   it('runs the actual non-JS executable directly for login (stderr) and work, using argument arrays', async () => {
-    const { directory, codex, config } = await fixture()
+    const { directory, codex, git, gh, config } = await fixture()
     const signal = new AbortController().signal
     const work = await prepareWorker(config, join(directory, 'runner'), signal)
     expect(run.mock.calls.some(([command, args]) => command === codex && args.join(' ') === 'login status')).toBe(true)
     await expect(work(bundle(), signal, vi.fn().mockResolvedValue(undefined))).resolves.toMatchObject({ pullRequest: 'https://github.com/ShurexBRT/Forge/pull/999' })
     expect(run.mock.calls.some(([command, args]) => command === codex && args[0] === '-a' && args.includes('exec') && args.includes('--output-last-message'))).toBe(true)
     expect(run.mock.calls.some(([command, args]) => command === process.execPath && args[0] === codex)).toBe(false)
+    const push = run.mock.calls.find(([,args]) => args.includes('push'))!
+    expect(push[0]).toBe(git)
+    expect(push[2]).toBe(directory)
+    expect(push[1][0]).toBe('-C')
+    const pr = run.mock.calls.find(([,args]) => args[0] === 'pr')!
+    expect(pr[0]).toBe(gh)
+    expect(pr[2]).toBe(directory)
+    expect(pr[7]).toBe('github')
+  })
+  it('does not push or open a PR if a repo npm check introduces a hook', async () => {
+    const { directory, config } = await fixture('Logged in using ChatGPT', 0o700, true)
+    const signal = new AbortController().signal
+    const work = await prepareWorker(config, join(directory, 'runner'), signal)
+    await expect(work(bundle(), signal, vi.fn().mockResolvedValue(undefined))).rejects.toThrow('Git hook')
+    expect(run.mock.calls.some(([,args]) => args.includes('push') || args[0] === 'pr')).toBe(false)
   })
   it('rejects unrecognized login status even when the CLI exits zero, before fetching or preparing work', async () => {
     const { directory, config } = await fixture('Not logged in')
     await expect(prepareWorker(config, join(directory, 'runner'), new AbortController().signal)).rejects.toThrow('Codex authentication')
-    expect(run.mock.calls.some(([command, args]) => command === 'git' && args.includes('fetch'))).toBe(false)
+    expect(run.mock.calls.some(([, args]) => args.includes('fetch'))).toBe(false)
   })
   it('rejects a non-executable path before even trying login or fetching', async () => {
     const { directory, codex, config } = await fixture('Logged in using ChatGPT', 0o600)
     await expect(prepareWorker(config, join(directory, 'runner'), new AbortController().signal)).rejects.toThrow('Codex executable')
     expect(run.mock.calls.some(([command, args]) => command === codex || args[0] === codex)).toBe(false)
-    expect(run.mock.calls.some(([command, args]) => command === 'git' && args.includes('fetch'))).toBe(false)
+    expect(run.mock.calls.some(([, args]) => args.includes('fetch'))).toBe(false)
   })
 })
 

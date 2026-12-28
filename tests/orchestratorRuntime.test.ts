@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { runProcess, workerEnvironment } from '../orchestrator/runner/process'
-import { codexWorkspaceArgs, githubGitArgs, verifyRuntime, prepareWorker } from '../orchestrator/runner/worker'
+import { codexWorkspaceArgs, githubGitArgs, verifyRuntime, prepareWorker, assertNoGitHooks } from '../orchestrator/runner/worker'
 import { readConfig } from '../orchestrator/runner/preflight'
 import { mkdir, mkdtemp, rm, writeFile, realpath } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
@@ -41,10 +41,13 @@ describe('runner purpose boundaries', () => {
     expect(() => codexWorkspaceArgs({ FORGE_WINDOWS_SANDBOX: 'unsafe' }, 'win32')).toThrow()
     expect(() => codexWorkspaceArgs({}, 'win32')).toThrow()
   })
+  it('pins the scoped credential helper instead of resolving gh from the worker cwd', () => {
+    expect(githubGitArgs('https://github.com/ShurexBRT/Forge.git','ShurexBRT/Forge',['fetch','origin'],'/trusted path/gh')).toContain("credential.https://github.com.helper=!'/trusted path/gh' auth git-credential")
+  })
   it('scopes the fixed helper to verified GitHub HTTPS and preserves SSH args', () => {
-    expect(githubGitArgs('https://github.com/ShurexBRT/Forge.git','ShurexBRT/Forge',['fetch','origin'])).toEqual(['-c','credential.helper=','-c','credential.https://github.com.helper=!gh auth git-credential','-c','http.followRedirects=false','fetch','origin'])
-    expect(githubGitArgs('git@github.com:ShurexBRT/Forge.git','ShurexBRT/Forge',['fetch','origin'])).toEqual(['fetch','origin'])
-    expect(() => githubGitArgs('https://example.org/ShurexBRT/Forge.git','ShurexBRT/Forge',['fetch','origin'])).toThrow()
+    expect(githubGitArgs('https://github.com/ShurexBRT/Forge.git','ShurexBRT/Forge',['fetch','origin'],'/trusted/gh')).toEqual(['-c','credential.helper=','-c',"credential.https://github.com.helper=!'/trusted/gh' auth git-credential",'-c','http.followRedirects=false','fetch','origin'])
+    expect(githubGitArgs('git@github.com:ShurexBRT/Forge.git','ShurexBRT/Forge',['fetch','origin'],'/trusted/gh')).toEqual(['fetch','origin'])
+    expect(() => githubGitArgs('https://example.org/ShurexBRT/Forge.git','ShurexBRT/Forge',['fetch','origin'],'/trusted/gh')).toThrow()
   })
 })
 
@@ -52,6 +55,10 @@ describe.skipIf(process.platform === 'win32')('read-only readiness gate', () => 
   async function fixture(writeMarker: boolean, remote = 'https://github.com/ShurexBRT/Forge.git') {
     const directory = await mkdtemp(join(tmpdir(),'forge runtime test '))
     dirs.push(directory)
+    const tools = await mkdtemp(join(tmpdir(),'forge tools '))
+    dirs.push(tools)
+    const git = join(tools,'git'), gh = join(tools,'gh')
+    for (const executable of [git, gh]) await writeFile(executable,'#!/bin/sh\nexit 0\n',{mode:0o700})
     const codex = join(directory,'codex')
     await writeFile(codex,'#!/bin/sh\nexit 0\n',{mode:0o700})
     await mkdir(join(directory,'.forge'))
@@ -61,14 +68,15 @@ describe.skipIf(process.platform === 'win32')('read-only readiness gate', () => 
     await writeFile(npm,'')
     vi.stubEnv('npm_execpath',npm)
     run.mockImplementation(async (command,args,cwd) => {
-      if (command === 'which') return realpath(codex)
-      if (command === 'git') {
+      if (command === 'which') return realpath(args[0] === 'git' ? git : args[0] === 'gh' ? gh : codex)
+      if (command === git) {
+        if (args.includes('--git-path')) return join(directory,'missing-hook')
         if (args[0] === 'remote') return remote
         if (args.includes('ls-remote')) return 'a'.repeat(40)+'\trefs/heads/main'
         if (args.includes('fetch')) throw new Error('Readiness must not fetch')
         return ''
       }
-      if (command === 'gh') return ''
+      if (command === gh) return ''
       if (command === codex && args[0] === 'login') return 'Logged in using ChatGPT'
       if (command === codex && args.includes('exec')) {
         if (writeMarker) await writeFile(join(cwd,'marker.txt'),'ORC_RUNTIME_OK')
@@ -81,7 +89,10 @@ describe.skipIf(process.platform === 'win32')('read-only readiness gate', () => 
   it('verifies actual marker in disposable cwd without fetching or publishing',async()=>{
     const {directory,config}=await fixture(true)
     await verifyRuntime(config,new AbortController().signal)
-    expect(run.mock.calls.find(([,args])=>args.includes('ls-remote'))?.[7]).toBe('github')
+    const ls = run.mock.calls.find(([,args])=>args.includes('ls-remote'))!
+    expect(ls[7]).toBe('github')
+    expect(ls[0]).not.toBe('git')
+    expect(ls[1].join(' ')).toContain("helper=!'")
     const smoke=run.mock.calls.find(([,args])=>args.includes('exec'))!
     expect(smoke[2]).not.toBe(directory)
     expect(smoke[1]).toContain('--skip-git-repo-check')
@@ -96,5 +107,21 @@ describe.skipIf(process.platform === 'win32')('read-only readiness gate', () => 
     const {config}=await fixture(true,'https://example.org/ShurexBRT/Forge.git')
     await expect(verifyRuntime(config,new AbortController().signal)).rejects.toThrow()
     expect(run.mock.calls.some(([,args])=>args.includes('ls-remote')||args.includes('exec'))).toBe(false)
+  })
+})
+
+describe.skipIf(process.platform === 'win32')('real Git hook boundary', () => {
+  it('blocks a reference-transaction hook even if pre-push is absent', async () => {
+    const directory = await mkdtemp(join(tmpdir(), 'forge-real-hooks-'))
+    dirs.push(directory)
+    const signal = new AbortController().signal
+    const git = await actual('which', ['git'], directory, signal)
+    await actual(git, ['init'], directory, signal)
+    const hooks = join(directory, 'custom hooks')
+    await mkdir(hooks)
+    await actual(git, ['config', 'core.hooksPath', hooks], directory, signal)
+    await writeFile(join(hooks, 'reference-transaction'), '#!/bin/sh\nexit 0\n', { mode: 0o700 })
+    run.mockImplementation(actual)
+    await expect(assertNoGitHooks(git, directory, directory, signal)).rejects.toThrow('hook')
   })
 })
