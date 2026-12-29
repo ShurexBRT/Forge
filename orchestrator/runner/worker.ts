@@ -82,6 +82,21 @@ async function githubGit(config: Config, git: string, gh: string, remote: string
 }
 
 export async function assertNoGitHooks(git: string, cwd: string, trustedCwd: string, signal: AbortSignal) {
+  // Replacement refs can substitute an entire tree under the exact same
+  // commit ID, including when they were present before the agent ran.
+  // All runner child processes already disable replacement interpretation;
+  // reject the metadata too, rather than silently accepting ambiguous history.
+  const replacements = await runProcess(git, gitArgs(cwd, trustedCwd, ['for-each-ref', '--format=%(refname)', 'refs/replace/']), trustedCwd, signal, undefined, 120_000, 'raw')
+  if (replacements) throw new PreflightError('Git replacement refs are present; reconcile history before running or publishing.')
+  const grafts = await runProcess(git, gitArgs(cwd, trustedCwd, ['rev-parse', '--path-format=absolute', '--git-path', 'info/grafts']), trustedCwd, signal)
+  if (!isAbsolute(grafts)) throw new PreflightError('Could not validate Git graft metadata.')
+  try {
+    await lstat(grafts)
+    throw new PreflightError('Git graft metadata is present; reconcile history before running or publishing.')
+  } catch (error) {
+    if (error instanceof PreflightError) throw error
+    if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw new PreflightError('Could not validate Git graft metadata.')
+  }
   // Fetch/push can invoke reference-transaction and maintenance hooks even
   // when no pre-push hook exists. Never bypass a configured hook silently.
   for (const name of ['reference-transaction', 'pre-push', 'pre-auto-gc', 'pre-commit', 'prepare-commit-msg', 'commit-msg', 'post-commit']) {
@@ -113,13 +128,13 @@ export async function verifyRuntime(config: Config, signal: AbortSignal) {
   const timeout = Number(settings.workerTimeoutMinutes) * 60_000
   const git = await resolveGitTool('git', config, signal)
   const gh = await resolveGitTool('gh', config, signal)
+  await assertNoGitHooks(git, config.repoPath, config.repoPath, signal)
   const clean = await runProcess(git, ['status', '--porcelain'], config.repoPath, signal)
   if (clean) throw new PreflightError('Commit or stash local changes before running a ticket.')
   const fetchOrigin = await runProcess(git, ['remote', 'get-url', '--all', 'origin'], config.repoPath, signal)
   const pushOrigin = await runProcess(git, ['remote', 'get-url', '--push', '--all', 'origin'], config.repoPath, signal)
   githubGitArgs(fetchOrigin, config.repository, [], gh)
   githubGitArgs(pushOrigin, config.repository, [], gh)
-  await assertNoGitHooks(git, config.repoPath, config.repoPath, signal)
   await runProcess(gh, ['auth', 'status', '--hostname', 'github.com'], config.repoPath, signal, undefined, 30_000, 'stdout', 'github')
   const codex = await resolveCodexCommand(config.repoPath, signal)
   const npm = process.env.npm_execpath || join(dirname(process.execPath), 'node_modules', 'npm', 'bin', 'npm-cli.js')
@@ -160,6 +175,7 @@ export async function prepareWorker(config: Config, directory: string, signal: A
   await assertNoGitHooks(git, config.repoPath, config.repoPath, signal)
   if (await runProcess(git, ['remote', 'get-url', '--all', 'origin'], config.repoPath, signal) !== fetchOrigin) throw new PreflightError('Fetch origin changed during runtime verification.')
   await githubGit(config, git, gh, fetchOrigin, ['fetch', 'origin'], config.repoPath, signal)
+  await assertNoGitHooks(git, config.repoPath, config.repoPath, signal)
   const baseCommit = await runProcess(git, ['rev-parse', '--verify', '--end-of-options', `${baseRef}^{commit}`], config.repoPath, signal)
   if (!/^[a-f0-9]{40,64}$/.test(baseCommit)) throw new PreflightError('Could not resolve the configured base commit.')
   // Settings are captured from the operator's checkout before the agent runs.
@@ -172,6 +188,7 @@ export async function prepareWorker(config: Config, directory: string, signal: A
     const artifacts = resolve(directory, 'artifacts', executionId)
     await mkdir(artifacts, { recursive: true, mode: 0o700 })
     await save({ branch, worktree })
+    await assertNoGitHooks(git, config.repoPath, config.repoPath, workerSignal)
     await runProcess(git, ['worktree', 'add', '-b', branch, worktree, baseCommit], config.repoPath, workerSignal)
     await access(join(worktree, 'AGENTS.md'))
     const gitWork = (args: string[]) => runProcess(git, gitArgs(worktree, config.repoPath, args), config.repoPath, workerSignal)
@@ -245,8 +262,14 @@ export async function prepareWorker(config: Config, directory: string, signal: A
     const commit = await gitWork(['rev-parse', 'HEAD'])
     await save({ commit })
     const verifyCommit = async () => {
-      if (!/^[a-f0-9]{40,64}$/.test(commit) || await gitWork(['rev-list', '--parents', '-n', '1', commit]) !== `${commit} ${baseCommit}`
-        || await gitWork(['rev-parse', 'HEAD']) !== commit) throw new PreflightError('Commit history changed; reconcile locally.')
+      await verifyGitConfig()
+      if (!/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(commit) || await gitWork(['rev-parse', 'HEAD']) !== commit) throw new PreflightError('Commit history changed; reconcile locally.')
+      // Read the actual commit object, not revision traversal (which can
+      // honor legacy graft metadata). Exactly one parent must be the base.
+      const object = await gitRaw(['cat-file', 'commit', commit])
+      const boundary = object.indexOf('\n\n')
+      const parents = boundary < 0 ? [] : object.slice(0, boundary).split('\n').filter(line => line.startsWith('parent '))
+      if (parents.length !== 1 || parents[0] !== `parent ${baseCommit}`) throw new PreflightError('Commit history changed; reconcile locally.')
       if (scopedDiff(await gitRaw([...rawDiff, baseCommit, commit, '--']), scope) !== expectedDiff) throw new PreflightError('Committed scope differs from verified staging; reconcile locally.')
       if ((await inspectChanges()).length) throw new PreflightError('Worktree changed after commit; reconcile locally.')
     }
@@ -259,6 +282,7 @@ export async function prepareWorker(config: Config, directory: string, signal: A
     await verifyCommit()
     await githubGit(config, git, gh, pushOrigin, ['push', 'origin', `${commit}:refs/heads/${branch}`], worktree, workerSignal)
     if (await githubGit(config, git, gh, pushOrigin, ['ls-remote', '--exit-code', 'origin', `refs/heads/${branch}`], worktree, workerSignal) !== `${commit}\trefs/heads/${branch}`) throw new PreflightError('Published branch does not match the verified commit; reconcile before PR creation.')
+    await verifyGitConfig()
     // Never retry PR creation automatically after a lost response.
     const pullRequest = await runProcess(gh, ['pr', 'create', '--repo', config.repository, '--base', baseRef.slice('origin/'.length), '--head', branch, '--draft', '--title', `${ticketKey}: ${bundle.ticket.title.slice(0, 120)}`, '--body-file', bodyPath], config.repoPath, workerSignal, undefined, 120_000, 'stdout', 'github')
     if (!pullRequest.startsWith(`https://github.com/${config.repository}/pull/`) || !/\/pull\/\d+$/.test(pullRequest)) throw new PreflightError('PR response was not recognized; reconcile GitHub before retrying.')
