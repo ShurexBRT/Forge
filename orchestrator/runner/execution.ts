@@ -1,10 +1,12 @@
 import { assertBuilderReady, GatewayError, isRecord, isUuid } from './gateway.ts'
 import type { Lease, TicketBundle } from './gateway.ts'
 import { PreflightError } from './preflight.ts'
+import { TicketScope } from './scope.ts'
 import type { RunRecord } from './journal.ts'
 
 export type WorkerResult = { branch: string; worktree: string; commit: string; pullRequest: string; report: string }
 export type ExecutionPorts = {
+  scope: TicketScope
   gateway: {
     getTicket(key: string): Promise<TicketBundle>
     claim(key: string, reservedExecutionId?: string): Promise<TicketBundle>
@@ -18,8 +20,10 @@ export type ExecutionPorts = {
 // A conservative first runner: no automatic retries or lease release on ambiguous
 // outcomes. Its journal blocks redispatch locally until explicit reconciliation.
 export async function executeTicket(key: string, ports: ExecutionPorts, signal: AbortSignal, heartbeatMs = 60_000, reservedExecutionId?: string) {
+  if (!(ports.scope instanceof TicketScope)) throw new PreflightError('Owner file scope is required before claim.')
   const initial = await ports.gateway.getTicket(key)
   assertBuilderReady(initial)
+  ports.scope.assertBundle(initial, key)
   if (reservedExecutionId) {
     if (!isUuid(reservedExecutionId) || initial.active_lease?.execution_id !== reservedExecutionId || initial.active_lease.agent_id !== initial.agent.id || initial.active_lease.agent_role !== 'Builder' || initial.active_lease.status !== 'active' || Date.parse(initial.active_lease.lease_until) <= Date.now()) throw new PreflightError('Dispatcher reservation is missing, expired or belongs to another execution.')
     if (initial.agent_runs.some(run => isRecord(run) && run.execution_id === reservedExecutionId)) throw new PreflightError('Reservation was already claimed; reconcile before starting another worker.')
@@ -37,6 +41,7 @@ export async function executeTicket(key: string, ports: ExecutionPorts, signal: 
     const claimed = await ports.gateway.claim(key, reservedExecutionId)
     const lease = claimed.active_lease!
     assertBuilderReady(claimed)
+    ports.scope.assertBundle(claimed, key)
     if (claimed.agent.id !== initial.agent.id || claimed.ticket.id !== initial.ticket.id) throw new PreflightError('Claim changed agent or ticket identity.')
     if (signal.aborted) controller.abort()
     await ports.save({ state: 'claimed', executionId: lease.execution_id })
@@ -65,6 +70,7 @@ export async function executeTicket(key: string, ports: ExecutionPorts, signal: 
     armDeadline(await ports.gateway.heartbeat(lease.execution_id))
     const fresh = await ports.gateway.getTicket(key)
     assertBuilderReady(fresh)
+    ports.scope.assertBundle(fresh, key)
     if (fresh.active_lease?.execution_id !== lease.execution_id || fresh.agent.id !== lease.agent_id) throw new PreflightError('Lease ownership changed before handoff.')
     await ports.save({ state: 'pr_created', branch: result.branch, worktree: result.worktree, commit: result.commit, pullRequest: result.pullRequest })
     controller.signal.throwIfAborted()
