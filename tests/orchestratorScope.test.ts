@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { TicketScope, assertIndexCase, loadTicketScope, scopedDiff, scopedStatus } from '../orchestrator/runner/scope'
 import { runProcess } from '../orchestrator/runner/process'
-import { assertNoGitHooks } from '../orchestrator/runner/worker'
+import { assertNoGitHooks, fetchVerifiedBase } from '../orchestrator/runner/worker'
 import { readConfig } from '../orchestrator/runner/preflight'
 
 const directories: string[] = []
@@ -139,6 +139,40 @@ describe('operator publication scope', () => {
     const grafts = (await git(cwd, ['rev-parse', '--path-format=absolute', '--git-path', 'info/grafts'])).trim()
     await writeFile(grafts, base + '\n')
     await expect(assertNoGitHooks('git', linked, cwd, signal)).rejects.toThrow('graft')
+  })
+  it('pins the actual remote base even when the local tracking ref diverges and is excluded from normal fetch', async () => {
+    const cwd = await repository()
+    const remote = await root()
+    await git(remote, ['init', '--bare', '-q'])
+    const base = (await git(cwd, ['rev-parse', 'HEAD'])).trim()
+    await git(cwd, ['remote', 'add', 'origin', remote])
+    await git(cwd, ['push', 'origin', 'HEAD:refs/heads/main'])
+    await git(cwd, ['push', 'origin', 'HEAD:refs/heads/other'])
+    await writeFile(join(cwd, 'src/extra.ts'), 'unapproved fixture')
+    await git(cwd, ['add', '--', 'src/extra.ts'])
+    await git(cwd, ['commit', '-qm', 'divergent local tracking commit'])
+    const divergent = (await git(cwd, ['rev-parse', 'HEAD'])).trim()
+    await git(cwd, ['reset', '--hard', base])
+    await git(cwd, ['update-ref', 'refs/remotes/origin/main', divergent])
+    await git(cwd, ['config', 'remote.origin.fetch', '+refs/heads/other:refs/remotes/origin/other'])
+    await git(cwd, ['fetch', 'origin'])
+    expect((await git(cwd, ['rev-parse', 'refs/remotes/origin/main'])).trim()).toBe(divergent)
+    const remoteResult = (await git(cwd, ['ls-remote', '--exit-code', 'origin', 'refs/heads/main'])).trim()
+    expect(remoteResult).toBe(base + '\trefs/heads/main')
+    const call = async (args: string[]) => (await git(cwd, args)).trim()
+    const verified = await fetchVerifiedBase('refs/heads/main', base, call, call)
+    expect(verified).toBe(base)
+    expect((await git(cwd, ['rev-parse', 'refs/remotes/origin/main'])).trim()).toBe(divergent)
+    await expect(fetchVerifiedBase('refs/heads/main', divergent, call, call)).rejects.toThrow('base')
+    const linked = await root()
+    await rm(linked, { recursive: true, force: true })
+    await git(cwd, ['worktree', 'add', '--detach', linked, verified])
+    await writeFile(join(linked, 'src/old.ts'), 'approved change')
+    await git(linked, ['add', '--', 'src/old.ts'])
+    const staged = scopedDiff(await git(linked, [...rawArgs, '--cached', base, '--']), parse())
+    await git(linked, ['commit', '-qm', 'approved'])
+    const candidate = (await git(linked, ['rev-parse', 'HEAD'])).trim()
+    expect(scopedDiff(await git(linked, [...rawArgs, base, candidate, '--']), parse())).toBe(staged)
   })
   it('does not truncate or trim security-critical command results', async () => {
     expect(await runProcess(process.execPath, ['-e', 'process.stdout.write(" M file\\0")'], process.cwd(), signal, undefined, 10000, 'raw')).toBe(' M file\0')
