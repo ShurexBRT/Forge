@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { runProcess, workerEnvironment } from '../orchestrator/runner/process'
+import { TicketScope } from '../orchestrator/runner/scope'
 import { codexWorkspaceArgs, githubGitArgs, verifyRuntime, prepareWorker, assertNoGitHooks } from '../orchestrator/runner/worker'
 import { readConfig } from '../orchestrator/runner/preflight'
 import { mkdir, mkdtemp, rm, writeFile, realpath } from 'node:fs/promises'
@@ -100,7 +101,7 @@ describe.skipIf(process.platform === 'win32')('read-only readiness gate', () => 
   })
   it('fails closed if model exits zero without a marker',async()=>{
     const {config}=await fixture(false)
-    await expect(prepareWorker(config,join(config.repoPath,'runner'),new AbortController().signal)).rejects.toThrow('workspace-write')
+    await expect(prepareWorker(config,join(config.repoPath,'runner'),new AbortController().signal,TicketScope.parse({projectKey:config.project,projectId:'11111111-1111-4111-8111-111111111111',ticketKey:config.project+'-1',ticketId:'22222222-2222-4222-8222-222222222222',repository:config.repository,role:'Builder',paths:['changed.ts']},config,config.project+'-1'))).rejects.toThrow('workspace-write')
     expect(run.mock.calls.some(([,args])=>args.includes('fetch')||args.includes('push'))).toBe(false)
   })
   it('rejects an unapproved origin before network or model operations',async()=>{
