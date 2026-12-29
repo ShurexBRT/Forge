@@ -26,7 +26,7 @@ const raw = ':000000 100644 ' + '0'.repeat(40) + 'c'.repeat(40).padStart(41, ' '
 const id = '11111111-1111-4111-8111-111111111111'
 const executionId = '22222222-2222-4222-8222-222222222222'
 
-async function fixture(status = 'Logged in using ChatGPT', mode = 0o700, addHookAfterNpm = false, driftAfterNpm = false) {
+async function fixture(status = 'Logged in using ChatGPT', mode = 0o700, addHookAfterNpm = false, driftAfterNpm = false, replacement: 'none' | 'preflight' | 'post-check' = 'none') {
   const directory = await mkdtemp(join(tmpdir(), 'forge worker '))
   directories.push(directory)
   await mkdir(join(directory, '.forge'))
@@ -62,9 +62,10 @@ async function fixture(status = 'Logged in using ChatGPT', mode = 0o700, addHook
         await writeFile(join(args[4], 'AGENTS.md'), 'fixture')
       }
       if (args.includes('ls-remote')) return args.includes('refs/heads/main') ? commit + '\trefs/heads/main' : nextCommit + '\trefs/heads/codex/for-49-22222222'
-      if (args.includes('--git-path')) return join(directory, 'missing-hook')
+      if (args.includes('--git-path')) return join(directory, args.includes('info/grafts') ? 'missing-graft' : 'missing-hook')
       if (args[0] === 'rev-parse') return committed ? nextCommit : commit
-      if (args[0] === 'rev-list') return nextCommit + ' ' + commit
+      if (args[0] === 'cat-file') return 'tree ' + 'd'.repeat(40) + '\nparent ' + commit + '\n\nfixture'
+      if (args[0] === 'for-each-ref') return replacement === 'preflight' || (replacement === 'post-check' && npmRan) ? 'refs/replace/' + commit + '\n' : ''
       if (args[0] === 'status' && args.includes('-z')) return committed || !modeled ? '' : driftAfterNpm && npmRan ? '?? secret.txt\0?? changed.ts\0' : staged ? 'A  changed.ts\0' : '?? changed.ts\0'
       if (args[0] === 'ls-files') return staged ? 'changed.ts\0' : ''
       if (args[0] === '--literal-pathspecs') { staged = true; return '' }
@@ -131,6 +132,20 @@ describe.skipIf(process.platform === 'win32')('native Codex worker executable', 
     await expect(work(bundle(), signal, save)).rejects.toThrow('scope')
     expect(save).toHaveBeenCalledWith(expect.objectContaining({ worktree: expect.any(String) }))
     expect(run.mock.calls.some(([,args]) => args.includes('push') || args[0] === 'pr')).toBe(false)
+  })
+  it('rejects replacement refs in preflight before claim, model or fetch', async () => {
+    const { directory, config, codex } = await fixture('Logged in using ChatGPT', 0o700, false, false, 'preflight')
+    await expect(prepareWorker(config, join(directory, 'runner'), new AbortController().signal, scope(config))).rejects.toThrow('replacement')
+    expect(run.mock.calls.some(([command, args]) => command === codex || args.includes('fetch') || args.includes('push'))).toBe(false)
+  })
+  it('rejects replacement refs appearing after checks without commit, push or PR', async () => {
+    const { directory, config } = await fixture('Logged in using ChatGPT', 0o700, false, false, 'post-check')
+    const signal = new AbortController().signal
+    const save = vi.fn().mockResolvedValue(undefined)
+    const work = await prepareWorker(config, join(directory, 'runner'), signal, scope(config))
+    await expect(work(bundle(), signal, save)).rejects.toThrow('replacement')
+    expect(save).toHaveBeenCalledWith(expect.objectContaining({ worktree: expect.any(String) }))
+    expect(run.mock.calls.some(([,args]) => args.includes('commit') || args.includes('push') || args[0] === 'pr')).toBe(false)
   })
   it('rejects unrecognized login status even when the CLI exits zero, before fetching or preparing work', async () => {
     const { directory, config } = await fixture('Not logged in')
