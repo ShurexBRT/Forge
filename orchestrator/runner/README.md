@@ -91,3 +91,23 @@ This updated runner requires the FOR-47 atomic Gateway contract (not the legacy 
 `npm test` includes contract and failure-path tests in `tests/orchestratorPreflight.test.ts` and real loopback HTTP boundary tests in `tests/orchestratorConnect.test.ts`. `npm run runner:typecheck` checks the Node-specific TypeScript separately from the frontend.
 
 Live user-authenticated selector verification passed and reported existing ORC blockers. Agent Gateway mutation verification and a real Codex-to-PR pilot remain separate gates. Lifecycle tests use fake Gateway/worker ports; Windows process termination and DPAPI encryption are also tested with real local processes. Follow `docs/ORCHESTRATOR-RUNNER-PLAN.md` for remaining backend recovery work. Do not enable unattended execution based on these checks alone.
+
+## Required operator-approved publication scope (FOR-53)
+
+Before `run`, the operator supplies an absolute `FORGE_SCOPE_FILE` outside the operator checkout, containing exactly the following JSON fields. Replace all example identities and paths with the approved ticket-specific values; do not put agent credentials in this file.
+
+```json
+{
+  "project": "FOR",
+  "repository": "ShurexBRT/Forge",
+  "role": "Builder",
+  "ticketKey": "FOR-123",
+  "ticketId": "00000000-0000-4000-8000-000000000001",
+  "projectId": "00000000-0000-4000-8000-000000000002",
+  "allowedFiles": ["src/example.ts", "tests/example.test.ts"]
+}
+```
+
+The runner loads and freezes this manifest before claim, validates identity on every ticket read and claim, verifies both staged and committed Git diffs with complete NUL-delimited output, and publishes the exact tested commit rather than a moving branch ref. Missing or invalid scope, ambiguous paths, unexpected file modes, unapproved tracked/untracked changes, output overflow, and changes to the tested tree fail closed. Both sides of renames are checked as deletion/addition. Only the runner's own untracked schema/result files are exempted; ignored local files are not a publication or OS security boundary. Exact path allowlists are deliberately conservative: no globbing, non-ASCII paths or Windows alternate streams/reserved names.
+
+This is a publication gate and an operator trust boundary, not filesystem isolation from a malicious process running as the same Windows user. Do not use the manifest to grant broader repository or host access. An interrupted run still requires standard read-only reconciliation. No unattended execution or deployment is authorized by a manifest.
