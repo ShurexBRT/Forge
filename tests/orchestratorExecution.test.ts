@@ -5,6 +5,7 @@ import { join } from 'node:path'
 import { Gateway, GatewayError, parseBundle } from '../orchestrator/runner/gateway'
 import type { TicketBundle } from '../orchestrator/runner/gateway'
 import { readConfig } from '../orchestrator/runner/preflight'
+import { TicketScope } from '../orchestrator/runner/scope'
 import { executeTicket } from '../orchestrator/runner/execution'
 import { openJournal } from '../orchestrator/runner/journal'
 import { runProcess, workerEnvironment } from '../orchestrator/runner/process'
@@ -32,7 +33,8 @@ function setup() {
   const save = vi.fn().mockResolvedValue(undefined)
   const result = { branch: 'codex/test', worktree: '/tmp/test', commit: 'abc', pullRequest: 'https://github.com/ShurexBRT/Forge/pull/3', report: 'Checks passed' }
   const work = vi.fn().mockResolvedValue(result)
-  return { gateway, save, work, initial, claimed, result }
+  const scope = TicketScope.parse({ projectKey: 'ORC', projectId: id, ticketKey: 'ORC-34', ticketId: id, repository: config.repository, role: 'Builder', paths: ['changed.ts'] }, config, 'ORC-34')
+  return { gateway, scope, save, work, initial, claimed, result }
 }
 describe('single-ticket execution', () => {
   it('claims, verifies current ownership and hands off to review in order', async () => {
@@ -51,6 +53,18 @@ describe('single-ticket execution', () => {
     const ports = setup()
     ports.gateway.getTicket.mockReset().mockResolvedValue({...ports.claimed,agent_runs:[{execution_id:executionId}]})
     await expect(executeTicket('ORC-34', ports, new AbortController().signal, 60_000, executionId)).rejects.toThrow('already claimed')
+    expect(ports.gateway.claim).not.toHaveBeenCalled()
+  })
+  it('does not claim or work when the owner scope is absent', async () => {
+    const ports = { ...setup(), scope: undefined as unknown as TicketScope }
+    await expect(executeTicket('ORC-34', ports, new AbortController().signal)).rejects.toThrow('scope')
+    expect(ports.gateway.claim).not.toHaveBeenCalled()
+    expect(ports.work).not.toHaveBeenCalled()
+  })
+  it('rejects identity mismatch before claim', async () => {
+    const ports = setup()
+    ports.initial.ticket.id = executionId
+    await expect(executeTicket('ORC-34', ports, new AbortController().signal)).rejects.toThrow('scope')
     expect(ports.gateway.claim).not.toHaveBeenCalled()
   })
   it('does not claim a blocked ticket', async () => {
