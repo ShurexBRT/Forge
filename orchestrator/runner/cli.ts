@@ -5,6 +5,7 @@ import { join } from 'node:path'
 import { Gateway, isUuid } from './gateway.ts'
 import { openJournal } from './journal.ts'
 import { executeTicket } from './execution.ts'
+import { loadTicketScope } from './scope.ts'
 import { prepareWorker, verifyRuntime } from './worker.ts'
 
 const args = process.argv.slice(2)
@@ -45,11 +46,12 @@ try {
         const directory = join(config.repoPath, '.forge-runner')
         try {
           // Verify local tools and repository configuration before claiming anything.
-          const work = await prepareWorker(config, directory, controller.signal)
+          const scope = await loadTicketScope(config, args[1])
+          const work = await prepareWorker(config, directory, controller.signal, scope)
           const journal = await openJournal(directory, args[1])
           try {
             print(`Starting ${args[1]}. Journal: ${journal.path}. Ctrl+C stops this execution.`)
-            const result = await executeTicket(args[1], { gateway, work, save: patch => journal.save(patch) }, controller.signal, 60_000, reservation)
+            const result = await executeTicket(args[1], { gateway, scope, work, save: patch => journal.save(patch) }, controller.signal, 60_000, reservation)
             print({ result: 'review_pending', pullRequest: result.pullRequest, worktree: result.worktree })
           } finally { await journal.close() }
         } finally { process.removeListener('SIGINT', stop); process.removeListener('SIGTERM', stop) }
