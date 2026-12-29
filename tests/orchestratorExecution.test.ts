@@ -138,7 +138,7 @@ describe('gateway and recovery boundaries', () => {
     } finally { await rm(directory, { recursive: true, force: true }) }
   })
   it('removes Forge, GitHub and API credentials from the child environment', () => {
-    expect(workerEnvironment({ PATH: 'bin', FORGE_AGENT_TOKEN: 'secret', GH_TOKEN: 'secret', OPENAI_API_KEY: 'secret' })).toEqual({ PATH: 'bin' })
+    expect(workerEnvironment({ PATH: 'bin', FORGE_AGENT_TOKEN: 'secret', GH_TOKEN: 'secret', OPENAI_API_KEY: 'secret' })).toEqual({ PATH: 'bin', GIT_NO_REPLACE_OBJECTS: '1' })
   })
   it('terminates an actual long-running local child on cancellation', async () => {
     const controller = new AbortController()
