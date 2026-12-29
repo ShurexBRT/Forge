@@ -33,6 +33,10 @@ describe('ticketsForProject', () => {
 })
 
 describe('nextTicketNumber', () => {
+  it.each(['FOR-99-extra', 'FOR-1.5', 'FOR-0'])('ignores malformed key %s', (key) => {
+    expect(nextTicketNumber([ticket({ key })], 'forge')).toBe(1)
+  })
+
   it('uses the highest numeric key in the project and ignores malformed keys', () => {
     const tickets = [
       ticket({ id: 'a', key: 'FOR-2' }),

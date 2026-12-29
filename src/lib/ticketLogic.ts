@@ -6,8 +6,8 @@ export function ticketsForProject(tickets: Ticket[], projectId: string): Ticket[
 
 export function nextTicketNumber(tickets: Ticket[], projectId: string): number {
   const numbers = ticketsForProject(tickets, projectId)
-    .map((ticket) => Number(ticket.key.split('-')[1]))
-    .filter((value) => Number.isFinite(value))
+    .map((ticket) => Number(ticket.key.match(/^[^-\s]+-(\d+)$/)?.[1]))
+    .filter((value) => Number.isSafeInteger(value) && value > 0)
 
   return (numbers.length ? Math.max(...numbers) : 0) + 1
 }
