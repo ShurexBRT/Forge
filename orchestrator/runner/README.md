@@ -76,6 +76,22 @@ Replace ORC-123 with an actual approved ticket. To consume an explicitly dispatc
 
 The runner reads the full ticket, checks Builder ownership and blockers, records claim intent, claims through Gateway, and creates a unique branch/worktree. A separate heartbeat loop guards ownership. The agent receives the ticket context and repository instructions, without Forge tokens in its environment. It may implement and report, but does not publish or update Forge itself. The runner installs dependencies with lifecycle scripts disabled, runs the configured checks, commits, pushes and creates a draft PR. It then submits Builder evidence and confirms the ticket is in Review. PR links are included in the report; dedicated ticket branch/PR fields are not currently written by Gateway.
 
+Before every Builder run, the operator must author an exact, nonempty file allowlist in the trusted checkout at `.forge-runner/scopes/<ticket-key>.json`. This ignored file is not authored by the model or inferred from ticket text. Example structure (illustrative identifiers; replace with the actual Forge project and ticket UUIDs and exact approved paths):
+
+```json
+{
+  "projectKey": "FOR",
+  "projectId": "11111111-1111-4111-8111-111111111111",
+  "ticketKey": "FOR-123",
+  "ticketId": "22222222-2222-4222-8222-222222222222",
+  "repository": "ShurexBRT/Forge",
+  "role": "Builder",
+  "paths": ["src/example.ts", "tests/example.test.ts"]
+}
+```
+
+Do not reuse approvals for another ticket, derive them from model output, or store credentials in them. Paths are exact, case-sensitive repository-relative regular files, not globs or directories. Include both old and new paths for a rename. Missing, empty, malformed, mismatched or ambiguous scopes fail closed before claim. The runner captures the approval once, verifies ticket/project/role binding before and after claim, rejects unauthorized tracked or untracked publishable changes after model and checks, stages only exact inspected paths and compares the verified index with the exact commit before pushing its SHA. Symlinks, nonregular files, traversal, case aliases and common credential paths are denied. On denial, no PR is created; review the retained journal and worktree locally. Scope errors redact changed-path details. Ignored build/cache artifacts are not publication candidates. This guard controls publication, not OS-level file access or hostile same-user processes; keep the existing sandbox and operational precautions. Scope changes require explicit owner approval and a reconciled new execution.
+
 Model output PASS alone is insufficient: configured commands must succeed. Independent review, acceptance verification, browser QA where applicable and release remain downstream responsibilities.
 
 ## Stop and recovery
