@@ -1,9 +1,11 @@
+import { execFileSync } from 'node:child_process'
 import { afterEach, describe, expect, it } from 'vitest'
 import { mkdir, mkdtemp, rename, rm, symlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { TicketScope, assertIndexCase, loadTicketScope, scopedDiff, scopedStatus } from '../orchestrator/runner/scope'
 import { runProcess } from '../orchestrator/runner/process'
+import { assertNoGitHooks } from '../orchestrator/runner/worker'
 import { readConfig } from '../orchestrator/runner/preflight'
 
 const directories: string[] = []
@@ -100,6 +102,43 @@ describe('operator publication scope', () => {
       expect(() => scopedStatus(raw, scope)).toThrow('scope')
     }
     expect(scopedStatus(' M src/old.ts\0?? .forge-worker-result.json\0', scope)).toEqual(['src/old.ts'])
+  })
+  it('fails closed on actual replace refs and compares actual objects, not substituted trees', async () => {
+    const cwd = await repository()
+    const base = (await git(cwd, ['rev-parse', 'HEAD'])).trim()
+    await writeFile(join(cwd, 'src/extra.ts'), 'unapproved fixture')
+    await git(cwd, ['add', '--', 'src/extra.ts'])
+    await git(cwd, ['commit', '-qm', 'alternate tree'])
+    const alternate = (await git(cwd, ['rev-parse', 'HEAD'])).trim()
+    await git(cwd, ['replace', base, alternate])
+    // Demonstrate the old failure mode with an intentionally unprotected fixture command.
+    const env = { ...process.env }
+    delete env.GIT_NO_REPLACE_OBJECTS
+    const unsafeGit = (args: string[], dir = cwd) => execFileSync('git', args, { cwd: dir, env, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] })
+    expect(unsafeGit([...rawArgs, base, alternate, '--'])).toBe('')
+    const linked = await root()
+    await rm(linked, { recursive: true, force: true })
+    unsafeGit(['worktree', 'add', '--detach', linked, base])
+    await writeFile(join(linked, 'src/old.ts'), 'approved change')
+    unsafeGit(['add', '--', 'src/old.ts'], linked)
+    const hiddenStaged = unsafeGit([...rawArgs, '--cached', base, '--'], linked)
+    expect(scopedDiff(hiddenStaged, parse())).not.toBe('')
+    unsafeGit(['commit', '-qm', 'apparently approved'], linked)
+    const candidate = unsafeGit(['rev-parse', 'HEAD'], linked).trim()
+    expect(scopedDiff(unsafeGit([...rawArgs, base, candidate, '--'], linked), parse())).toBe(hiddenStaged)
+    await git(cwd, ['pack-refs', '--all'])
+    await expect(assertNoGitHooks('git', linked, cwd, signal)).rejects.toThrow('replacement')
+    const guarded = await git(linked, [...rawArgs, base, candidate, '--'])
+    expect(() => scopedDiff(guarded, parse())).toThrow('scope')
+  })
+  it('rejects graft files including shared linked-worktree history', async () => {
+    const cwd = await repository()
+    const base = (await git(cwd, ['rev-parse', 'HEAD'])).trim()
+    const linked = join(cwd, 'linked')
+    await git(cwd, ['worktree', 'add', '--detach', linked, base])
+    const grafts = (await git(cwd, ['rev-parse', '--path-format=absolute', '--git-path', 'info/grafts'])).trim()
+    await writeFile(grafts, base + '\n')
+    await expect(assertNoGitHooks('git', linked, cwd, signal)).rejects.toThrow('graft')
   })
   it('does not truncate or trim security-critical command results', async () => {
     expect(await runProcess(process.execPath, ['-e', 'process.stdout.write(" M file\\0")'], process.cwd(), signal, undefined, 10000, 'raw')).toBe(' M file\0')
