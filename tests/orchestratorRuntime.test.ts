@@ -2,6 +2,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import { runProcess, workerEnvironment } from '../orchestrator/runner/process'
 import { codexWorkspaceArgs, githubGitArgs, verifyRuntime, prepareWorker, assertNoGitHooks } from '../orchestrator/runner/worker'
 import { readConfig } from '../orchestrator/runner/preflight'
+import { parseScope } from '../orchestrator/runner/scope'
 import { mkdir, mkdtemp, rm, writeFile, realpath } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
 import { tmpdir } from 'node:os'
@@ -100,7 +101,8 @@ describe.skipIf(process.platform === 'win32')('read-only readiness gate', () => 
   })
   it('fails closed if model exits zero without a marker',async()=>{
     const {config}=await fixture(false)
-    await expect(prepareWorker(config,join(config.repoPath,'runner'),new AbortController().signal)).rejects.toThrow('workspace-write')
+    const scope = parseScope({ project: 'FOR', repository: 'ShurexBRT/Forge', role: 'Builder', ticketKey: 'FOR-49', ticketId: '11111111-1111-4111-8111-111111111111', projectId: '22222222-2222-4222-8222-222222222222', allowedFiles: ['changed.ts'] }, config, 'FOR-49')
+    await expect(prepareWorker(config,join(config.repoPath,'runner'),new AbortController().signal,scope)).rejects.toThrow('workspace-write')
     expect(run.mock.calls.some(([,args])=>args.includes('fetch')||args.includes('push'))).toBe(false)
   })
   it('rejects an unapproved origin before network or model operations',async()=>{

@@ -6,6 +6,7 @@ import { prepareWorker, resolveCodexCommand } from '../orchestrator/runner/worke
 import { runProcess } from '../orchestrator/runner/process'
 import type { TicketBundle } from '../orchestrator/runner/gateway'
 import { readConfig } from '../orchestrator/runner/preflight'
+import { parseScope } from '../orchestrator/runner/scope'
 
 vi.mock('../orchestrator/runner/process', async importOriginal => {
   const original = await importOriginal<typeof import('../orchestrator/runner/process')>()
@@ -23,7 +24,9 @@ const commit = 'a'.repeat(40)
 const id = '11111111-1111-4111-8111-111111111111'
 const executionId = '22222222-2222-4222-8222-222222222222'
 
-async function fixture(status = 'Logged in using ChatGPT', mode = 0o700, addHookAfterNpm = false) {
+const scope = parseScope({ project: 'FOR', repository: 'ShurexBRT/Forge', role: 'Builder', ticketKey: 'FOR-49', ticketId: id, projectId: id, allowedFiles: ['changed.ts'] }, { project: 'FOR', repository: 'ShurexBRT/Forge' }, 'FOR-49')
+
+async function fixture(status = 'Logged in using ChatGPT', mode = 0o700, addHookAfterNpm = false, rejectScope = false, driftAfterChecks = false) {
   const directory = await mkdtemp(join(tmpdir(), 'forge worker '))
   directories.push(directory)
   await mkdir(join(directory, '.forge'))
@@ -38,6 +41,7 @@ async function fixture(status = 'Logged in using ChatGPT', mode = 0o700, addHook
   const npm = join(directory, 'npm-cli.js')
   await writeFile(npm, '')
   vi.stubEnv('npm_execpath', npm)
+  let checksRan = false
   run.mockImplementation(async (...call) => {
     const [command, originalArgs] = call
     const args = originalArgs[0] === '-C' ? originalArgs.slice(2) : originalArgs
@@ -55,11 +59,14 @@ async function fixture(status = 'Logged in using ChatGPT', mode = 0o700, addHook
       if (args[0] === 'rev-parse') return commit
       if (args[0] === 'symbolic-ref') return 'codex/for-49-22222222'
       if (args[0] === 'remote') return 'https://github.com/ShurexBRT/Forge.git'
-      if (args[0] === 'diff' && args.includes('--name-only')) return 'changed.ts'
+      if (args[0] === 'status' && args.includes('--porcelain=v1')) return rejectScope ? ' M changed.ts\0?? unexpected.ts\0' : ' M changed.ts\0'
+      if (args[0] === 'diff' && args.includes('--raw')) return ':100644 100644 ' + commit + ' ' + 'b'.repeat(40) + ' M\0changed.ts\0'
+      if (args[0] === 'write-tree') return driftAfterChecks && checksRan ? 'b'.repeat(40) : commit
       return ''
     }
     if (command === gh) return args[0] === 'pr' ? 'https://github.com/ShurexBRT/Forge/pull/999' : ''
     if (command === process.execPath && args[0] === npm) {
+      if (args[1] === 'run') checksRan = true
       if (addHookAfterNpm && args[1] === 'run') await writeFile(join(directory, 'missing-hook'), 'untrusted hook')
       return ''
     }
@@ -80,7 +87,7 @@ describe.skipIf(process.platform === 'win32')('native Codex worker executable', 
   it('runs the actual non-JS executable directly for login (stderr) and work, using argument arrays', async () => {
     const { directory, codex, git, gh, config } = await fixture()
     const signal = new AbortController().signal
-    const work = await prepareWorker(config, join(directory, 'runner'), signal)
+    const work = await prepareWorker(config, join(directory, 'runner'), signal, scope)
     expect(run.mock.calls.some(([command, args]) => command === codex && args.join(' ') === 'login status')).toBe(true)
     await expect(work(bundle(), signal, vi.fn().mockResolvedValue(undefined))).resolves.toMatchObject({ pullRequest: 'https://github.com/ShurexBRT/Forge/pull/999' })
     expect(run.mock.calls.some(([command, args]) => command === codex && args[0] === '-a' && args.includes('exec') && args.includes('--output-last-message'))).toBe(true)
@@ -89,6 +96,7 @@ describe.skipIf(process.platform === 'win32')('native Codex worker executable', 
     expect(push[0]).toBe(git)
     expect(push[2]).toBe(directory)
     expect(push[1][0]).toBe('-C')
+    expect(push[1]).toContain(commit + ':refs/heads/codex/for-49-22222222')
     const pr = run.mock.calls.find(([,args]) => args[0] === 'pr')!
     expect(pr[0]).toBe(gh)
     expect(pr[2]).toBe(directory)
@@ -97,18 +105,32 @@ describe.skipIf(process.platform === 'win32')('native Codex worker executable', 
   it('does not push or open a PR if a repo npm check introduces a hook', async () => {
     const { directory, config } = await fixture('Logged in using ChatGPT', 0o700, true)
     const signal = new AbortController().signal
-    const work = await prepareWorker(config, join(directory, 'runner'), signal)
+    const work = await prepareWorker(config, join(directory, 'runner'), signal, scope)
     await expect(work(bundle(), signal, vi.fn().mockResolvedValue(undefined))).rejects.toThrow('Git hook')
     expect(run.mock.calls.some(([,args]) => args.includes('push') || args[0] === 'pr')).toBe(false)
   })
+  it('blocks unauthorized worktree files before npm commands or publication', async () => {
+    const { directory, config } = await fixture('Logged in using ChatGPT', 0o700, false, true)
+    const signal = new AbortController().signal
+    const work = await prepareWorker(config, join(directory, 'runner'), signal, scope)
+    await expect(work(bundle(), signal, vi.fn().mockResolvedValue(undefined))).rejects.toThrow('scope')
+    expect(run.mock.calls.some(([,args]) => args.includes('push') || args[0] === 'pr' || args.some(arg => arg.endsWith('npm-cli.js')))).toBe(false)
+  })
+  it('blocks an altered staged tree after checks before committing or pushing', async () => {
+    const { directory, config } = await fixture('Logged in using ChatGPT', 0o700, false, false, true)
+    const signal = new AbortController().signal
+    const work = await prepareWorker(config, join(directory, 'runner'), signal, scope)
+    await expect(work(bundle(), signal, vi.fn().mockResolvedValue(undefined))).rejects.toThrow('Source tree changed')
+    expect(run.mock.calls.some(([,args]) => args.includes('commit') || args.includes('push') || args[0] === 'pr')).toBe(false)
+  })
   it('rejects unrecognized login status even when the CLI exits zero, before fetching or preparing work', async () => {
     const { directory, config } = await fixture('Not logged in')
-    await expect(prepareWorker(config, join(directory, 'runner'), new AbortController().signal)).rejects.toThrow('Codex authentication')
+    await expect(prepareWorker(config, join(directory, 'runner'), new AbortController().signal, scope)).rejects.toThrow('Codex authentication')
     expect(run.mock.calls.some(([, args]) => args.includes('fetch'))).toBe(false)
   })
   it('rejects a non-executable path before even trying login or fetching', async () => {
     const { directory, codex, config } = await fixture('Logged in using ChatGPT', 0o600)
-    await expect(prepareWorker(config, join(directory, 'runner'), new AbortController().signal)).rejects.toThrow('Codex executable')
+    await expect(prepareWorker(config, join(directory, 'runner'), new AbortController().signal, scope)).rejects.toThrow('Codex executable')
     expect(run.mock.calls.some(([command, args]) => command === codex || args[0] === codex)).toBe(false)
     expect(run.mock.calls.some(([, args]) => args.includes('fetch'))).toBe(false)
   })
