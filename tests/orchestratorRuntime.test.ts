@@ -13,7 +13,7 @@ vi.mock('../orchestrator/runner/process', async original => {
 })
 const actual = (await vi.importActual<typeof import('../orchestrator/runner/process')>('../orchestrator/runner/process')).runProcess
 const run = vi.mocked(runProcess)
-const env = { PATH: 'bin', CODEX_HOME: 'model-config', GH_CONFIG_DIR: 'gh-config', npm_config_cache: 'cache', FORGE_AGENT_TOKEN: 'forge-secret', GH_TOKEN: 'gh-secret', GITHUB_TOKEN: 'github-secret', OPENAI_API_KEY: 'openai-secret' }
+const env = { PATH: 'bin', CODEX_HOME: 'model-config', GH_CONFIG_DIR: 'gh-config', npm_config_cache: 'cache', FORGE_AGENT_TOKEN: 'forge-secret', GH_TOKEN: 'gh-secret', GITHUB_TOKEN: 'github-secret', OPENAI_API_KEY: 'openai-secret', GIT_NO_REPLACE_OBJECTS: '0', GIT_REPLACE_REF_BASE: 'refs/other/' }
 const dirs: string[] = []
 afterEach(async () => {
   vi.unstubAllEnvs()
@@ -22,17 +22,17 @@ afterEach(async () => {
 })
 describe('runner purpose boundaries', () => {
   it('allows only GH config to runner-owned network commands, only npm cache to npm, no tokens to any subprocess', () => {
-    expect(workerEnvironment(env)).toEqual({ PATH: 'bin', CODEX_HOME: 'model-config' })
-    expect(workerEnvironment(env, 'github')).toEqual({ PATH: 'bin', CODEX_HOME: 'model-config', GH_CONFIG_DIR: 'gh-config', GH_PROMPT_DISABLED: '1', GIT_TERMINAL_PROMPT: '0' })
-    expect(workerEnvironment(env, 'npm')).toEqual({ PATH: 'bin', CODEX_HOME: 'model-config', npm_config_cache: 'cache' })
+    expect(workerEnvironment(env)).toEqual({ PATH: 'bin', CODEX_HOME: 'model-config', GIT_NO_REPLACE_OBJECTS: '1' })
+    expect(workerEnvironment(env, 'github')).toEqual({ PATH: 'bin', CODEX_HOME: 'model-config', GH_CONFIG_DIR: 'gh-config', GH_PROMPT_DISABLED: '1', GIT_TERMINAL_PROMPT: '0', GIT_NO_REPLACE_OBJECTS: '1' })
+    expect(workerEnvironment(env, 'npm')).toEqual({ PATH: 'bin', CODEX_HOME: 'model-config', npm_config_cache: 'cache', GIT_NO_REPLACE_OBJECTS: '1' })
   })
   it('passes the correct environment to a real child process', async () => {
     for (const [key, value] of Object.entries(env)) if (key !== 'PATH') vi.stubEnv(key, value)
-    const command = ['-e', 'console.log(JSON.stringify([!!process.env.GH_CONFIG_DIR,!!process.env.npm_config_cache,!!process.env.GH_TOKEN,!!process.env.FORGE_AGENT_TOKEN]))']
+    const command = ['-e', 'console.log(JSON.stringify([!!process.env.GH_CONFIG_DIR,!!process.env.npm_config_cache,!!process.env.GH_TOKEN,!!process.env.FORGE_AGENT_TOKEN,process.env.GIT_NO_REPLACE_OBJECTS,!!process.env.GIT_REPLACE_REF_BASE]))']
     const signal = new AbortController().signal
-    expect(await actual(process.execPath, command, process.cwd(), signal)).toBe('[false,false,false,false]')
-    expect(await actual(process.execPath, command, process.cwd(), signal, undefined, 15000, 'stdout', 'github')).toBe('[true,false,false,false]')
-    expect(await actual(process.execPath, command, process.cwd(), signal, undefined, 15000, 'stdout', 'npm')).toBe('[false,true,false,false]')
+    expect(await actual(process.execPath, command, process.cwd(), signal)).toBe('[false,false,false,false,"1",false]')
+    expect(await actual(process.execPath, command, process.cwd(), signal, undefined, 15000, 'stdout', 'github')).toBe('[true,false,false,false,"1",false]')
+    expect(await actual(process.execPath, command, process.cwd(), signal, undefined, 15000, 'stdout', 'npm')).toBe('[false,true,false,false,"1",false]')
   })
   it('uses only the exact explicit Windows sandbox mode, preserves POSIX, and rejects other modes', () => {
     const base = ['-a','never','exec','--sandbox','workspace-write','--ephemeral']
