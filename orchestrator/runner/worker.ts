@@ -114,6 +114,18 @@ export async function assertNoGitHooks(git: string, cwd: string, trustedCwd: str
   return settings
 }
 
+type GitCall = (args: string[]) => Promise<string>
+
+export async function fetchVerifiedBase(ref: string, expected: string, network: GitCall, local: GitCall): Promise<string> {
+  if (!/^refs\/heads\/[\w./-]+$/.test(ref) || !/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(expected)) throw new PreflightError('Invalid verified remote base.')
+  // Fetch only the verified source ref. Ignore configured tracking mappings;
+  // origin/main may be stale, divergent or deliberately excluded from fetch.
+  await network(['fetch', '--no-tags', '--no-recurse-submodules', '--refmap=', '--write-fetch-head', 'origin', ref])
+  const fetched = await local(['rev-parse', '--verify', '--end-of-options', 'FETCH_HEAD^{commit}'])
+  if (fetched !== expected) throw new PreflightError('Fetched base differs from the verified remote base; reconcile before claim.')
+  return expected
+}
+
 export async function verifyRuntime(config: Config, signal: AbortSignal) {
   const workspaceArgs = codexWorkspaceArgs(process.env)
   let settings: unknown
@@ -166,18 +178,25 @@ export async function verifyRuntime(config: Config, signal: AbortSignal) {
     await rm(smoke, { recursive: true, force: true })
   }
   signal.throwIfAborted()
-  return { baseRef: String(settings.baseRef), checks, timeout, codex, npm, fetchOrigin, pushOrigin, workspaceArgs, git, gh }
+  return { baseRef: String(settings.baseRef), remoteBaseRef: ref, remoteHash, checks, timeout, codex, npm, fetchOrigin, pushOrigin, workspaceArgs, git, gh }
 }
 
 export async function prepareWorker(config: Config, directory: string, signal: AbortSignal, scope: TicketScope): Promise<ExecutionPorts['work']> {
   if (!(scope instanceof TicketScope)) throw new PreflightError('Owner file scope is required before claim.')
-  const { baseRef, checks, timeout, codex, npm, fetchOrigin, pushOrigin, workspaceArgs, git, gh } = await verifyRuntime(config, signal)
+  const { baseRef, remoteBaseRef, remoteHash, checks, timeout, codex, npm, fetchOrigin, pushOrigin, workspaceArgs, git, gh } = await verifyRuntime(config, signal)
   await assertNoGitHooks(git, config.repoPath, config.repoPath, signal)
   if (await runProcess(git, ['remote', 'get-url', '--all', 'origin'], config.repoPath, signal) !== fetchOrigin) throw new PreflightError('Fetch origin changed during runtime verification.')
-  await githubGit(config, git, gh, fetchOrigin, ['fetch', 'origin'], config.repoPath, signal)
+  const network = (args: string[]) => githubGit(config, git, gh, fetchOrigin, args, config.repoPath, signal)
+  const local = (args: string[]) => runProcess(git, args, config.repoPath, signal)
+  const baseCommit = await fetchVerifiedBase(remoteBaseRef, remoteHash, network, local)
   await assertNoGitHooks(git, config.repoPath, config.repoPath, signal)
-  const baseCommit = await runProcess(git, ['rev-parse', '--verify', '--end-of-options', `${baseRef}^{commit}`], config.repoPath, signal)
-  if (!/^[a-f0-9]{40,64}$/.test(baseCommit)) throw new PreflightError('Could not resolve the configured base commit.')
+  const verifyRemoteBase = async (currentSignal: AbortSignal) => {
+    if (await runProcess(git, ['remote', 'get-url', '--all', 'origin'], config.repoPath, currentSignal) !== fetchOrigin
+      || await runProcess(git, ['remote', 'get-url', '--push', '--all', 'origin'], config.repoPath, currentSignal) !== pushOrigin) throw new PreflightError('Remote base repository changed; reconcile locally.')
+    const current = await githubGit(config, git, gh, fetchOrigin, ['ls-remote', '--exit-code', 'origin', remoteBaseRef], config.repoPath, currentSignal)
+    if (current !== `${baseCommit}\t${remoteBaseRef}`) throw new PreflightError('Remote base changed; reconcile before execution or publication.')
+  }
+  await verifyRemoteBase(signal)
   // Settings are captured from the operator's checkout before the agent runs.
   return async (bundle, workerSignal, save) => {
     const executionId = bundle.active_lease!.execution_id
@@ -189,6 +208,7 @@ export async function prepareWorker(config: Config, directory: string, signal: A
     await mkdir(artifacts, { recursive: true, mode: 0o700 })
     await save({ branch, worktree })
     await assertNoGitHooks(git, config.repoPath, config.repoPath, workerSignal)
+    await verifyRemoteBase(workerSignal)
     await runProcess(git, ['worktree', 'add', '-b', branch, worktree, baseCommit], config.repoPath, workerSignal)
     await access(join(worktree, 'AGENTS.md'))
     const gitWork = (args: string[]) => runProcess(git, gitArgs(worktree, config.repoPath, args), config.repoPath, workerSignal)
@@ -280,9 +300,11 @@ export async function prepareWorker(config: Config, directory: string, signal: A
     await verifyCheckout()
     await verifyGitConfig()
     await verifyCommit()
+    await verifyRemoteBase(workerSignal)
     await githubGit(config, git, gh, pushOrigin, ['push', 'origin', `${commit}:refs/heads/${branch}`], worktree, workerSignal)
-    if (await githubGit(config, git, gh, pushOrigin, ['ls-remote', '--exit-code', 'origin', `refs/heads/${branch}`], worktree, workerSignal) !== `${commit}\trefs/heads/${branch}`) throw new PreflightError('Published branch does not match the verified commit; reconcile before PR creation.')
+    if (await githubGit(config, git, gh, fetchOrigin, ['ls-remote', '--exit-code', 'origin', `refs/heads/${branch}`], worktree, workerSignal) !== `${commit}\trefs/heads/${branch}`) throw new PreflightError('Published branch does not match the verified commit; reconcile before PR creation.')
     await verifyGitConfig()
+    await verifyRemoteBase(workerSignal)
     // Never retry PR creation automatically after a lost response.
     const pullRequest = await runProcess(gh, ['pr', 'create', '--repo', config.repository, '--base', baseRef.slice('origin/'.length), '--head', branch, '--draft', '--title', `${ticketKey}: ${bundle.ticket.title.slice(0, 120)}`, '--body-file', bodyPath], config.repoPath, workerSignal, undefined, 120_000, 'stdout', 'github')
     if (!pullRequest.startsWith(`https://github.com/${config.repository}/pull/`) || !/\/pull\/\d+$/.test(pullRequest)) throw new PreflightError('PR response was not recognized; reconcile GitHub before retrying.')
