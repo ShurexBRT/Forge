@@ -26,7 +26,7 @@ const raw = ':000000 100644 ' + '0'.repeat(40) + 'c'.repeat(40).padStart(41, ' '
 const id = '11111111-1111-4111-8111-111111111111'
 const executionId = '22222222-2222-4222-8222-222222222222'
 
-async function fixture(status = 'Logged in using ChatGPT', mode = 0o700, addHookAfterNpm = false, driftAfterNpm = false, replacement: 'none' | 'preflight' | 'post-check' = 'none') {
+async function fixture(status = 'Logged in using ChatGPT', mode = 0o700, addHookAfterNpm = false, driftAfterNpm = false, replacement: 'none' | 'preflight' | 'post-check' = 'none', baseFault: 'none' | 'fetch-mismatch' | 'remote-moved' = 'none') {
   const directory = await mkdtemp(join(tmpdir(), 'forge worker '))
   directories.push(directory)
   await mkdir(join(directory, '.forge'))
@@ -61,9 +61,9 @@ async function fixture(status = 'Logged in using ChatGPT', mode = 0o700, addHook
         await mkdir(args[4], { recursive: true })
         await writeFile(join(args[4], 'AGENTS.md'), 'fixture')
       }
-      if (args.includes('ls-remote')) return args.includes('refs/heads/main') ? commit + '\trefs/heads/main' : nextCommit + '\trefs/heads/codex/for-49-22222222'
+      if (args.includes('ls-remote')) return args.includes('refs/heads/main') ? (baseFault === 'remote-moved' && npmRan ? nextCommit : commit) + '\trefs/heads/main' : nextCommit + '\trefs/heads/codex/for-49-22222222'
       if (args.includes('--git-path')) return join(directory, args.includes('info/grafts') ? 'missing-graft' : 'missing-hook')
-      if (args[0] === 'rev-parse') return committed ? nextCommit : commit
+      if (args[0] === 'rev-parse') return args.includes('--verify') && baseFault === 'fetch-mismatch' ? nextCommit : committed ? nextCommit : commit
       if (args[0] === 'cat-file') return 'tree ' + 'd'.repeat(40) + '\nparent ' + commit + '\n\nfixture'
       if (args[0] === 'for-each-ref') return replacement === 'preflight' || (replacement === 'post-check' && npmRan) ? 'refs/replace/' + commit + '\n' : ''
       if (args[0] === 'status' && args.includes('-z')) return committed || !modeled ? '' : driftAfterNpm && npmRan ? '?? secret.txt\0?? changed.ts\0' : staged ? 'A  changed.ts\0' : '?? changed.ts\0'
@@ -107,6 +107,10 @@ describe.skipIf(process.platform === 'win32')('native Codex worker executable', 
     await expect(work(bundle(), signal, vi.fn().mockResolvedValue(undefined))).resolves.toMatchObject({ pullRequest: 'https://github.com/ShurexBRT/Forge/pull/999' })
     expect(run.mock.calls.some(([command, args]) => command === codex && args[0] === '-a' && args.includes('exec') && args.includes('--output-last-message'))).toBe(true)
     expect(run.mock.calls.some(([command, args]) => command === process.execPath && args[0] === codex)).toBe(false)
+    const fetch = run.mock.calls.find(([,args]) => args.includes('fetch'))!
+    expect(fetch[1]).toContain('--refmap=')
+    expect(fetch[1]).toContain('refs/heads/main')
+    expect(run.mock.calls.some(([,args]) => args.includes('FETCH_HEAD^{commit}'))).toBe(true)
     const push = run.mock.calls.find(([,args]) => args.includes('push'))!
     expect(push[0]).toBe(git)
     expect(push[2]).toBe(directory)
@@ -146,6 +150,18 @@ describe.skipIf(process.platform === 'win32')('native Codex worker executable', 
     await expect(work(bundle(), signal, save)).rejects.toThrow('replacement')
     expect(save).toHaveBeenCalledWith(expect.objectContaining({ worktree: expect.any(String) }))
     expect(run.mock.calls.some(([,args]) => args.includes('commit') || args.includes('push') || args[0] === 'pr')).toBe(false)
+  })
+  it('refuses a fetched commit that differs from the verified remote base before claim', async () => {
+    const { directory, config } = await fixture('Logged in using ChatGPT', 0o700, false, false, 'none', 'fetch-mismatch')
+    await expect(prepareWorker(config, join(directory, 'runner'), new AbortController().signal, scope(config))).rejects.toThrow('base')
+    expect(run.mock.calls.some(([,args]) => args.includes('worktree') || args.includes('push'))).toBe(false)
+  })
+  it('refuses publication if the remote base moves after checks', async () => {
+    const { directory, config } = await fixture('Logged in using ChatGPT', 0o700, false, false, 'none', 'remote-moved')
+    const signal = new AbortController().signal
+    const work = await prepareWorker(config, join(directory, 'runner'), signal, scope(config))
+    await expect(work(bundle(), signal, vi.fn().mockResolvedValue(undefined))).rejects.toThrow('base')
+    expect(run.mock.calls.some(([,args]) => args.includes('push') || args[0] === 'pr')).toBe(false)
   })
   it('rejects unrecognized login status even when the CLI exits zero, before fetching or preparing work', async () => {
     const { directory, config } = await fixture('Not logged in')
