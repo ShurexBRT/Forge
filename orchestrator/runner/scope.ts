@@ -14,11 +14,21 @@ function validatePath(path: unknown): asserts path is string {
 }
 
 export class TicketScope {
+  readonly projectKey: string
+  readonly projectId: string
+  readonly ticketKey: string
+  readonly ticketId: string
+  readonly repository: string
   readonly paths: readonly string[]
   private constructor(
-    readonly projectKey: string, readonly projectId: string, readonly ticketKey: string,
-    readonly ticketId: string, readonly repository: string, paths: string[],
+    projectKey: string, projectId: string, ticketKey: string,
+    ticketId: string, repository: string, paths: string[],
   ) {
+    this.projectKey = projectKey
+    this.projectId = projectId
+    this.ticketKey = ticketKey
+    this.ticketId = ticketId
+    this.repository = repository
     this.paths = Object.freeze([...paths])
     Object.freeze(this)
   }
